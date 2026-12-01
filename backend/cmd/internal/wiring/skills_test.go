@@ -269,4 +269,16 @@ func TestFollowUpQuestion(t *testing.T) {
 	if reply := say("How much time is left?"); reply.Text != "Your timer for 1 hour has 1 hour left." {
 		t.Errorf("left: %+v", reply)
 	}
+
+	// After a no, "repeat that" repeats the "OK.", not the question.
+	say("Set a timer for 5 minutes.")
+	if reply := say("Cancel the timer."); !reply.Listen {
+		t.Fatalf("ambiguous cancel: %+v", reply)
+	}
+	if reply := say("No."); reply.Text != "OK." {
+		t.Errorf("no: %+v", reply)
+	}
+	if reply := say("Repeat that."); reply.Text != "OK." || reply.Listen {
+		t.Errorf("repeat after no: %+v, want OK. without a question", reply)
+	}
 }

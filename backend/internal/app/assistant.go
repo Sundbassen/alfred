@@ -168,7 +168,8 @@ func (a *Assistant) answer(ctx context.Context, q assistant.Question, transcript
 	rec := assistant.Recognition{Intent: q.Intent.IntentName(), Phrase: transcript, Score: 1, By: FollowUpBy}
 	no, rest := isNo(words)
 	if no && (q.Slot == "" || rest == "") {
-		return &Reply{Text: "OK.", Recognition: rec}, true, nil
+		reply, err := a.decline(ctx, rec)
+		return reply, true, err
 	}
 	intent := q.Intent
 	if q.Slot == "" {
@@ -187,6 +188,26 @@ func (a *Assistant) answer(ctx context.Context, q assistant.Question, transcript
 	}
 	reply, err := a.dispatch(ctx, intent, rec)
 	return reply, true, err
+}
+
+// declined is the intent of a no to a follow-up question. It isn't
+// registered: decline answers it, through the router's middleware.
+type declined struct{}
+
+func (declined) IntentName() string { return "declined" }
+
+// decline says "OK." to a no. The reply goes through the router's
+// middleware like any handler's, so e.g. a history for "repeat that"
+// records it instead of the question it answered.
+func (a *Assistant) decline(ctx context.Context, rec assistant.Recognition) (*Reply, error) {
+	ok := assistant.HandlerFunc(func(context.Context, assistant.Intent) (assistant.Response, error) {
+		return assistant.Response{Text: "OK."}, nil
+	})
+	resp, err := a.router.Wrap(ok).Handle(ctx, declined{})
+	if err != nil {
+		return nil, errors.WithMessage(err, rec.Intent)
+	}
+	return &Reply{Text: resp.Text, Recognition: rec}, nil
 }
 
 var (

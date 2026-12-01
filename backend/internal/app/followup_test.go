@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -130,6 +131,23 @@ func TestAnswers(t *testing.T) {
 				t.Errorf("did %q, want %q", *did, tc.did)
 			}
 		})
+	}
+}
+
+func TestNoGoesThroughMiddleware(t *testing.T) {
+	a, _ := newAskingAssistant(t)
+	var seen []string
+	a.router.Use(func(next assistant.Handler) assistant.Handler {
+		return assistant.HandlerFunc(func(ctx context.Context, in assistant.Intent) (assistant.Response, error) {
+			resp, err := next.Handle(ctx, in)
+			seen = append(seen, in.IntentName()+": "+resp.Text)
+			return resp, err
+		})
+	})
+	respond(t, a, "Create packing.")
+	respond(t, a, "No.")
+	if want := []string{"create: Should I create it?", "declined: OK."}; !slices.Equal(seen, want) {
+		t.Errorf("middleware saw %q, want %q", seen, want)
 	}
 }
 

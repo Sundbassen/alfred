@@ -241,3 +241,31 @@ func TestExactPhraseBeatsTemplate(t *testing.T) {
 		t.Errorf("Recognize = %+v, %v; want the exact phrase radio", res, err)
 	}
 }
+
+func TestSlotsKeepCommas(t *testing.T) {
+	m := New(routes(route("add", "add {items} to the {list}")))
+	rec, err := m.Recognize(context.Background(), "Add milk, eggs, and bread to the shopping list, please.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Slots["items"] != "milk, eggs, and bread" || rec.Slots["list"] != "shopping list" {
+		t.Errorf("slots = %q", rec.Slots)
+	}
+	for text, want := range map[string]string{
+		"Add milk,eggs and bread to the shopping list.":       "milk, eggs and bread",
+		"Add milk um, eggs and bread to the shopping list.":   "milk, eggs and bread",
+		"Add milk; eggs to the shopping list.":                "milk, eggs",
+		"Add 1,000 grams of flour,eggs to the shopping list.": "1000 grams of flour, eggs",
+		"Add 2,500,000 coins, 3 dice to the shopping list.":   "2500000 coins, 3 dice",
+	} {
+		if rec, err := m.Recognize(context.Background(), text); err != nil || rec.Slots["items"] != want {
+			t.Errorf("%q: items %q, %v; want %q", text, rec.Slots["items"], err, want)
+		}
+	}
+	if got := Normalize("Milk, eggs, and bread."); got != "milk eggs and bread" {
+		t.Errorf("Normalize drops commas: %q", got)
+	}
+	if got := NormalizeSlot("1,000 pounds, 2 kilos,3 grams"); got != "1000 pounds, 2 kilos, 3 grams" {
+		t.Errorf("NormalizeSlot: %q", got)
+	}
+}

@@ -74,6 +74,14 @@ func TestRecognize(t *testing.T) {
 	if err != nil || rec.Slots["message"] != "call mom" || rec.Slots["when"] != "10 minutes" {
 		t.Errorf("optional slot filled: rec = %+v, err = %v", rec, err)
 	}
+
+	// Slot values keep their commas, as template slots do, so skills can
+	// split them.
+	rec, err = newRecognizer(&fakeModel{answer: `{"intent":"music_mix","slots":{"artists":"Daft Punk, Air and Justice"}}`}).
+		Recognize(context.Background(), "Could I get a radio from Daft Punk, Air and Justice?")
+	if err != nil || rec.Slots["artists"] != "daft punk, air and justice" {
+		t.Errorf("commas: rec = %+v, err = %v", rec, err)
+	}
 }
 
 func TestRejections(t *testing.T) {

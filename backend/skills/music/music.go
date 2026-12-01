@@ -15,6 +15,7 @@ import (
 	"gitlab.com/tozd/go/errors"
 
 	"github.com/sundbassen/alfred/internal/assistant"
+	"github.com/sundbassen/alfred/internal/assistant/match"
 	"github.com/sundbassen/alfred/internal/platform/fault"
 	"github.com/sundbassen/alfred/internal/spoken"
 )
@@ -211,7 +212,7 @@ func (m *Music) nowPlaying(ctx context.Context, _ NowPlaying) (assistant.Respons
 // stopping the music (Stop) cancels it.
 func (m *Music) sleep(ctx context.Context, in Sleep) (assistant.Response, error) {
 	now := m.now()
-	w, err := spoken.ParseWhen(in.When, now)
+	w, err := spoken.ParseWhen(match.Normalize(in.When), now)
 	if err != nil {
 		return assistant.Response{}, err
 	}
@@ -342,16 +343,24 @@ func ack(text string, err error) (assistant.Response, error) {
 	return assistant.Response{Text: text}, nil
 }
 
-// splitArtists splits "daft punk and justice" into its artists. The
-// transcript is normalized, so punctuation (commas) is already gone: "and"
-// is the separator.
+// splitArtists splits "daft punk, justice and air" into its artists: slots
+// keep the commas (match), and "and" separates too.
 func splitArtists(s string) []string {
-	var artists []string
-	for _, a := range strings.Split(s, " and ") {
-		if a = strings.TrimSpace(a); a != "" {
-			artists = append(artists, a)
+	var artists, words []string
+	flush := func() {
+		if len(words) > 0 {
+			artists = append(artists, strings.Join(words, " "))
+			words = nil
 		}
 	}
+	for _, w := range strings.Fields(strings.ReplaceAll(s, ",", " , ")) {
+		if w == "," || w == "and" {
+			flush()
+			continue
+		}
+		words = append(words, w)
+	}
+	flush()
 	return artists
 }
 

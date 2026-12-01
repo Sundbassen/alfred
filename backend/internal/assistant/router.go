@@ -65,7 +65,8 @@ func Handle[I Intent](r *Router, spec Spec, h func(ctx context.Context, intent I
 }
 
 // Use adds middleware around every handler. The first one added is the
-// outermost.
+// outermost. Middleware also wraps handlers passed to Wrap, whose intents
+// need not be registered (e.g. app.Assistant's "declined").
 func (r *Router) Use(mw ...Middleware) {
 	r.middleware = append(r.middleware, mw...)
 }

@@ -200,10 +200,10 @@ func (declined) IntentName() string { return "declined" }
 // middleware like any handler's, so e.g. a history for "repeat that"
 // records it instead of the question it answered.
 func (a *Assistant) decline(ctx context.Context, rec assistant.Recognition) (*Reply, error) {
-	ok := assistant.HandlerFunc(func(context.Context, assistant.Intent) (assistant.Response, error) {
+	sayOK := assistant.HandlerFunc(func(context.Context, assistant.Intent) (assistant.Response, error) {
 		return assistant.Response{Text: "OK."}, nil
 	})
-	resp, err := a.router.Wrap(ok).Handle(ctx, declined{})
+	resp, err := a.router.Wrap(sayOK).Handle(ctx, declined{})
 	if err != nil {
 		return nil, errors.WithMessage(err, rec.Intent)
 	}

@@ -3,6 +3,7 @@ package music
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -15,8 +16,11 @@ import (
 	"github.com/sundbassen/alfred/internal/platform/fault"
 )
 
-// fakePlayer records calls and returns scripted results.
+// fakePlayer records calls and returns scripted results. A sleep timer
+// calls Pause from its own goroutine, so calls is guarded by mu; tests read
+// it with Calls.
 type fakePlayer struct {
+	mu      sync.Mutex
 	calls   []string
 	item    Item
 	artists []string
@@ -24,12 +28,12 @@ type fakePlayer struct {
 }
 
 func (f *fakePlayer) Play(_ context.Context, _ Target, query string) (Item, error) {
-	f.calls = append(f.calls, "play:"+query)
+	f.record("play:" + query)
 	return f.item, f.err
 }
 
 func (f *fakePlayer) PlayMix(_ context.Context, _ Target, artists []string) ([]string, error) {
-	f.calls = append(f.calls, "mix:"+strings.Join(artists, "|"))
+	f.record("mix:" + strings.Join(artists, "|"))
 	return f.artists, f.err
 }
 
@@ -39,7 +43,7 @@ func (f *fakePlayer) Next(context.Context, Target) error     { return f.record("
 func (f *fakePlayer) Previous(context.Context, Target) error { return f.record("previous") }
 
 func (f *fakePlayer) NowPlaying(context.Context, Target) (Item, error) {
-	f.calls = append(f.calls, "now")
+	f.record("now")
 	if f.item == (Item{}) && f.err == nil {
 		return Item{}, errors.WithMessage(fault.ErrNotFound, "nothing")
 	}
@@ -54,8 +58,17 @@ func (f *fakePlayer) SetShuffle(_ context.Context, _ Target, on bool) error {
 }
 
 func (f *fakePlayer) record(call string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.calls = append(f.calls, call)
 	return f.err
+}
+
+// Calls returns the calls so far, joined with commas.
+func (f *fakePlayer) Calls() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return strings.Join(f.calls, ",")
 }
 
 // respond runs a transcript through the real recognizer and router.
@@ -69,36 +82,36 @@ func respond(t *testing.T, p *fakePlayer, transcript string) (*app.Reply, error)
 func TestTranscriptsReachThePlayer(t *testing.T) {
 	tests := []struct {
 		transcript string
-		player     fakePlayer
+		player     *fakePlayer
 		wantCall   string
 		wantText   string
 	}{
-		{"Hey Alfred, play Daft Punk.", fakePlayer{item: Item{Title: "Get Lucky", Artist: "Daft Punk"}},
+		{"Hey Alfred, play Daft Punk.", &fakePlayer{item: Item{Title: "Get Lucky", Artist: "Daft Punk"}},
 			"play:daft punk", "Playing Get Lucky by Daft Punk."},
-		{"play some jazz", fakePlayer{item: Item{Title: "Jazz Classics"}}, "play:jazz", "Playing Jazz Classics."},
-		{"Play a radio with Daft Punk and Justice.", fakePlayer{artists: []string{"Daft Punk", "Justice"}},
+		{"play some jazz", &fakePlayer{item: Item{Title: "Jazz Classics"}}, "play:jazz", "Playing Jazz Classics."},
+		{"Play a radio with Daft Punk and Justice.", &fakePlayer{artists: []string{"Daft Punk", "Justice"}},
 			"mix:daft punk|justice", "Playing a mix of Daft Punk and Justice."},
-		{"play a mix of air", fakePlayer{artists: []string{"Air"}}, "mix:air", "Playing a mix of Air."},
-		{"pause the music", fakePlayer{}, "pause", "Paused."},
-		{"play", fakePlayer{}, "resume", "Resuming."},
-		{"next song", fakePlayer{}, "next", "Skipping."},
-		{"go back", fakePlayer{}, "previous", "Going back."},
-		{"What's playing?", fakePlayer{item: Item{Title: "One More Time", Artist: "Daft Punk"}}, "now",
+		{"play a mix of air", &fakePlayer{artists: []string{"Air"}}, "mix:air", "Playing a mix of Air."},
+		{"pause the music", &fakePlayer{}, "pause", "Paused."},
+		{"play", &fakePlayer{}, "resume", "Resuming."},
+		{"next song", &fakePlayer{}, "next", "Skipping."},
+		{"go back", &fakePlayer{}, "previous", "Going back."},
+		{"What's playing?", &fakePlayer{item: Item{Title: "One More Time", Artist: "Daft Punk"}}, "now",
 			"This is One More Time by Daft Punk."},
-		{"What song is this?", fakePlayer{}, "now", "Nothing is playing."},
-		{"What's playing?", fakePlayer{item: Item{Title: "Radio Paradise"}}, "now", "This is Radio Paradise."},
-		{"Shuffle.", fakePlayer{}, "shuffle on", "Shuffle on."},
-		{"Turn off shuffle.", fakePlayer{}, "shuffle off", "Shuffle off."},
+		{"What song is this?", &fakePlayer{}, "now", "Nothing is playing."},
+		{"What's playing?", &fakePlayer{item: Item{Title: "Radio Paradise"}}, "now", "This is Radio Paradise."},
+		{"Shuffle.", &fakePlayer{}, "shuffle on", "Shuffle on."},
+		{"Turn off shuffle.", &fakePlayer{}, "shuffle off", "Shuffle off."},
 	}
 	for _, tt := range tests {
 		p := tt.player
-		reply, err := respond(t, &p, tt.transcript)
+		reply, err := respond(t, p, tt.transcript)
 		if err != nil {
 			t.Errorf("%q: %v", tt.transcript, err)
 			continue
 		}
-		if len(p.calls) != 1 || p.calls[0] != tt.wantCall || reply.Text != tt.wantText {
-			t.Errorf("%q: calls %v, reply %q; want [%s], %q", tt.transcript, p.calls, reply.Text, tt.wantCall, tt.wantText)
+		if p.Calls() != tt.wantCall || reply.Text != tt.wantText {
+			t.Errorf("%q: calls %q, reply %q; want %q, %q", tt.transcript, p.Calls(), reply.Text, tt.wantCall, tt.wantText)
 		}
 	}
 }
@@ -137,8 +150,8 @@ func TestProviderErrorsKeepTheirCategory(t *testing.T) {
 func TestMixArtistCount(t *testing.T) {
 	p := &fakePlayer{}
 	_, err := respond(t, p, "play a mix of a and b and c and d and e and f")
-	if !errors.Is(err, fault.ErrInvalidValue) || len(p.calls) != 0 {
-		t.Errorf("six artists: error %v, calls %v; want ErrInvalidValue and no call", err, p.calls)
+	if !errors.Is(err, fault.ErrInvalidValue) || p.Calls() != "" {
+		t.Errorf("six artists: error %v, calls %q; want ErrInvalidValue and no call", err, p.Calls())
 	}
 }
 
@@ -170,13 +183,13 @@ func TestSleepTimer(t *testing.T) {
 		}
 		time.Sleep(30 * time.Minute)
 		synctest.Wait()
-		if len(p.calls) != 0 {
-			t.Fatalf("after 30 minutes: %q, want nothing (replaced)", p.calls)
+		if calls := p.Calls(); calls != "" {
+			t.Fatalf("after 30 minutes: %q, want nothing (replaced)", calls)
 		}
 		time.Sleep(15 * time.Minute)
 		synctest.Wait()
-		if strings.Join(p.calls, ",") != "pause" {
-			t.Errorf("after 45 minutes: %q, want pause", p.calls)
+		if calls := p.Calls(); calls != "pause" {
+			t.Errorf("after 45 minutes: %q, want pause", calls)
 		}
 		if reply, err := a.Respond(context.Background(), "Cancel the sleep timer."); err != nil || reply.Text != "There is no sleep timer." {
 			t.Errorf("cancel after it went off: %+v, %v", reply, err)
@@ -203,8 +216,8 @@ func TestSleepTimerCancelled(t *testing.T) {
 		}
 		time.Sleep(24 * time.Hour)
 		synctest.Wait()
-		if strings.Join(p.calls, ",") != "pause" {
-			t.Errorf("calls %q, want only the manual pause", p.calls)
+		if calls := p.Calls(); calls != "pause" {
+			t.Errorf("calls %q, want only the manual pause", calls)
 		}
 	})
 }

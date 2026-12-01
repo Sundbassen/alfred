@@ -1,7 +1,8 @@
-// Package music is the music skill: play, pause, resume, skip, and a mix of
-// artists. It defines the Player interface it needs; providers (e.g.
-// Spotify) implement it in music/musicservice and are passed to Register by
-// cmd/internal/wiring.
+// Package music is the music skill: play, pause, resume, skip, a mix of
+// artists, what's playing, shuffle, and a sleep timer. It defines the
+// Player interface it needs; providers (e.g. Spotify) implement it in
+// music/musicservice and are passed to Register by cmd/internal/wiring.
+// Register returns the skill, whose Stop the stop skill uses.
 package music
 
 import (
@@ -121,49 +122,49 @@ func Register(r *assistant.Router, p Player, logger *slog.Logger) *Music {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	h := &Music{player: p, logger: logger, now: time.Now}
+	m := &Music{player: p, logger: logger, now: time.Now}
 
 	assistant.Handle(r, assistant.Spec{
 		Description: "Search for music and play it",
 		Help:        "play music on Spotify",
 		Phrases:     []string{"play {query}", "put on {query}", "play some {query}"},
-	}, h.play)
+	}, m.play)
 	assistant.Handle(r, assistant.Spec{
 		Description: "Play a shuffled mix of the named artists",
 		Phrases: []string{
 			"play a radio with {artists}", "play a radio of {artists}",
 			"play a mix of {artists}", "play a mix with {artists}", "radio with {artists}",
 		},
-	}, h.mix)
+	}, m.mix)
 	assistant.Handle(r, assistant.Spec{
 		Description: "Pause the music",
 		// Bare "stop" is the stop skill's: it stops a ringing timer first.
 		Phrases: []string{"pause", "pause the music", "stop the music"},
-	}, h.pause)
+	}, m.pause)
 	assistant.Handle(r, assistant.Spec{
 		Description: "Resume the music",
 		Phrases:     []string{"play", "resume", "resume the music", "continue the music", "unpause"},
-	}, h.resume)
+	}, m.resume)
 	assistant.Handle(r, assistant.Spec{
 		Description: "Skip to the next track",
 		Phrases:     []string{"next", "next song", "next track", "skip", "skip this song"},
-	}, h.next)
+	}, m.next)
 	assistant.Handle(r, assistant.Spec{
 		Description: "Go back to the previous track",
 		Phrases:     []string{"previous", "previous song", "previous track", "go back", "last song"},
-	}, h.previous)
+	}, m.previous)
 	assistant.Handle(r, assistant.Spec{
 		Description: "Say which song is playing",
 		Phrases:     []string{"what is playing", "what song is this", "what is this song", "who is this", "what am i listening to"},
-	}, h.nowPlaying)
+	}, m.nowPlaying)
 	assistant.Handle(r, assistant.Spec{
 		Description: "Turn shuffle on",
 		Phrases:     []string{"shuffle", "shuffle on", "turn on shuffle", "shuffle the music"},
-	}, h.shuffle)
+	}, m.shuffle)
 	assistant.Handle(r, assistant.Spec{
 		Description: "Turn shuffle off",
 		Phrases:     []string{"shuffle off", "turn off shuffle", "stop shuffling"},
-	}, h.noShuffle)
+	}, m.noShuffle)
 	assistant.Handle(r, assistant.Spec{
 		Description: "Stop the music after a while or at a time: a sleep timer",
 		Phrases: []string{
@@ -171,12 +172,12 @@ func Register(r *assistant.Router, p Player, logger *slog.Logger) *Music {
 			"stop the music at {when}", "sleep timer {when}",
 			"set a sleep timer for {when}", "sleep timer for {when}",
 		},
-	}, h.sleep)
+	}, m.sleep)
 	assistant.Handle(r, assistant.Spec{
 		Description: "Cancel the sleep timer",
 		Phrases:     []string{"cancel the sleep timer", "turn off the sleep timer", "no sleep timer"},
-	}, h.cancelSleep)
-	return h
+	}, m.cancelSleep)
+	return m
 }
 
 // Music is the music skill as registered: its handlers and the pending
@@ -190,8 +191,8 @@ type Music struct {
 	sleepTimer *time.Timer // the pending sleep timer, if any
 }
 
-func (h *Music) nowPlaying(ctx context.Context, _ NowPlaying) (assistant.Response, error) {
-	item, err := h.player.NowPlaying(ctx, Target{})
+func (m *Music) nowPlaying(ctx context.Context, _ NowPlaying) (assistant.Response, error) {
+	item, err := m.player.NowPlaying(ctx, Target{})
 	if errors.Is(err, fault.ErrNotFound) {
 		return assistant.Response{Text: "Nothing is playing."}, nil
 	}
@@ -206,45 +207,45 @@ func (h *Music) nowPlaying(ctx context.Context, _ NowPlaying) (assistant.Respons
 
 // sleep pauses the music after the given time. It is kept in memory only:
 // the music doesn't resume after a restart either, and at shutdown it just
-// goes with the process. A new one replaces the pending one; pausing the
-// music cancels it.
-func (h *Music) sleep(ctx context.Context, in Sleep) (assistant.Response, error) {
-	now := h.now()
+// goes with the process. A new one replaces the pending one; pausing or
+// stopping the music (Stop) cancels it.
+func (m *Music) sleep(ctx context.Context, in Sleep) (assistant.Response, error) {
+	now := m.now()
 	w, err := spoken.ParseWhen(in.When, now)
 	if err != nil {
 		return assistant.Response{}, err
 	}
-	h.mu.Lock()
-	if h.sleepTimer != nil {
-		h.sleepTimer.Stop()
+	m.mu.Lock()
+	if m.sleepTimer != nil {
+		m.sleepTimer.Stop()
 	}
 	var timer *time.Timer
 	timer = time.AfterFunc(w.At.Sub(now), func() {
-		h.mu.Lock()
-		if h.sleepTimer != timer { // replaced or cancelled as it fired
-			h.mu.Unlock()
+		m.mu.Lock()
+		if m.sleepTimer != timer { // replaced or cancelled as it fired
+			m.mu.Unlock()
 			return
 		}
-		h.sleepTimer = nil
-		h.mu.Unlock()
+		m.sleepTimer = nil
+		m.mu.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if err := h.player.Pause(ctx, Target{}); err != nil {
-			h.logger.Warn("Sleep timer could not pause the music", slog.String("error", err.Error()))
+		if err := m.player.Pause(ctx, Target{}); err != nil {
+			m.logger.Warn("Sleep timer could not pause the music", slog.String("error", err.Error()))
 			return
 		}
-		h.logger.Info("Sleep timer paused the music")
+		m.logger.Info("Sleep timer paused the music")
 	})
-	h.sleepTimer = timer
-	h.mu.Unlock()
+	m.sleepTimer = timer
+	m.mu.Unlock()
 	if w.Duration > 0 {
 		return assistant.Response{Text: "OK, I'll stop the music in " + spoken.FormatDuration(w.Duration) + "."}, nil
 	}
 	return assistant.Response{Text: "OK, I'll stop the music at " + spoken.FormatClock(w.At, now) + "."}, nil
 }
 
-func (h *Music) play(ctx context.Context, in Play) (assistant.Response, error) {
-	item, err := h.player.Play(ctx, Target{}, in.Query)
+func (m *Music) play(ctx context.Context, in Play) (assistant.Response, error) {
+	item, err := m.player.Play(ctx, Target{}, in.Query)
 	if errors.Is(err, fault.ErrNotFound) {
 		return assistant.Response{}, &assistant.SpokenError{Text: "I couldn't find anything called " + in.Query + ".", Err: err}
 	}
@@ -257,7 +258,7 @@ func (h *Music) play(ctx context.Context, in Play) (assistant.Response, error) {
 	return assistant.Response{Text: "Playing " + item.Title + " by " + item.Artist + "."}, nil
 }
 
-func (h *Music) mix(ctx context.Context, in Mix) (assistant.Response, error) {
+func (m *Music) mix(ctx context.Context, in Mix) (assistant.Response, error) {
 	artists := splitArtists(in.Artists)
 	if len(artists) == 0 || len(artists) > maxMixArtists {
 		return assistant.Response{}, &assistant.SpokenError{
@@ -265,7 +266,7 @@ func (h *Music) mix(ctx context.Context, in Mix) (assistant.Response, error) {
 			Err:  errors.WithMessagef(fault.ErrInvalidValue, "mix of %d artists", len(artists)),
 		}
 	}
-	resolved, err := h.player.PlayMix(ctx, Target{}, artists)
+	resolved, err := m.player.PlayMix(ctx, Target{}, artists)
 	if errors.Is(err, fault.ErrNotFound) {
 		return assistant.Response{}, &assistant.SpokenError{Text: "I couldn't find all of " + joinNames(artists) + ".", Err: err}
 	}
@@ -277,60 +278,61 @@ func (h *Music) mix(ctx context.Context, in Mix) (assistant.Response, error) {
 
 // stopSleep cancels the pending sleep timer, reporting whether there was
 // one.
-func (h *Music) stopSleep() bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.sleepTimer == nil {
+func (m *Music) stopSleep() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.sleepTimer == nil {
 		return false
 	}
-	h.sleepTimer.Stop()
-	h.sleepTimer = nil
+	m.sleepTimer.Stop()
+	m.sleepTimer = nil
 	return true
 }
 
-func (h *Music) cancelSleep(context.Context, CancelSleep) (assistant.Response, error) {
-	if !h.stopSleep() {
+func (m *Music) cancelSleep(context.Context, CancelSleep) (assistant.Response, error) {
+	if !m.stopSleep() {
 		return assistant.Response{Text: "There is no sleep timer."}, nil
 	}
 	return assistant.Response{Text: "Sleep timer cancelled."}, nil
 }
 
-func (h *Music) pause(ctx context.Context, _ Pause) (assistant.Response, error) {
-	if _, err := h.Stop(ctx); err != nil {
+func (m *Music) pause(ctx context.Context, _ Pause) (assistant.Response, error) {
+	if _, err := m.Stop(ctx); err != nil {
 		return assistant.Response{}, err
 	}
 	return assistant.Response{Text: "Paused."}, nil
 }
 
-// Stop pauses the music and cancels the sleep timer, so it can't pause
-// music started later (a stop.Stopper). It reports true: whether anything
-// was playing isn't known.
-func (h *Music) Stop(ctx context.Context) (bool, error) {
-	if err := h.player.Pause(ctx, Target{}); err != nil {
+// Stop cancels the sleep timer, so it can't pause music started later, and
+// pauses the music (a stop.Stopper). The timer is cancelled even if the
+// pause fails (e.g. the music was already paused). It reports true: whether
+// anything was playing isn't known.
+func (m *Music) Stop(ctx context.Context) (bool, error) {
+	m.stopSleep()
+	if err := m.player.Pause(ctx, Target{}); err != nil {
 		return false, err
 	}
-	h.stopSleep()
 	return true, nil
 }
 
-func (h *Music) shuffle(ctx context.Context, _ Shuffle) (assistant.Response, error) {
-	return ack("Shuffle on.", h.player.SetShuffle(ctx, Target{}, true))
+func (m *Music) shuffle(ctx context.Context, _ Shuffle) (assistant.Response, error) {
+	return ack("Shuffle on.", m.player.SetShuffle(ctx, Target{}, true))
 }
 
-func (h *Music) noShuffle(ctx context.Context, _ NoShuffle) (assistant.Response, error) {
-	return ack("Shuffle off.", h.player.SetShuffle(ctx, Target{}, false))
+func (m *Music) noShuffle(ctx context.Context, _ NoShuffle) (assistant.Response, error) {
+	return ack("Shuffle off.", m.player.SetShuffle(ctx, Target{}, false))
 }
 
-func (h *Music) resume(ctx context.Context, _ Resume) (assistant.Response, error) {
-	return ack("Resuming.", h.player.Resume(ctx, Target{}))
+func (m *Music) resume(ctx context.Context, _ Resume) (assistant.Response, error) {
+	return ack("Resuming.", m.player.Resume(ctx, Target{}))
 }
 
-func (h *Music) next(ctx context.Context, _ Next) (assistant.Response, error) {
-	return ack("Skipping.", h.player.Next(ctx, Target{}))
+func (m *Music) next(ctx context.Context, _ Next) (assistant.Response, error) {
+	return ack("Skipping.", m.player.Next(ctx, Target{}))
 }
 
-func (h *Music) previous(ctx context.Context, _ Previous) (assistant.Response, error) {
-	return ack("Going back.", h.player.Previous(ctx, Target{}))
+func (m *Music) previous(ctx context.Context, _ Previous) (assistant.Response, error) {
+	return ack("Going back.", m.player.Previous(ctx, Target{}))
 }
 
 func ack(text string, err error) (assistant.Response, error) {

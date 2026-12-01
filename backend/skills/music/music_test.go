@@ -228,3 +228,27 @@ func TestSleepTimerCancelled(t *testing.T) {
 		}
 	})
 }
+
+func TestStopCancelsTheSleepTimerEvenIfThePauseFails(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := &fakePlayer{}
+		r := assistant.NewRouter()
+		m := Register(r, p, nil)
+		a := app.NewAssistant(r, match.New(r.Intents()))
+		if _, err := a.Respond(context.Background(), "Stop the music in 10 minutes."); err != nil {
+			t.Fatal(err)
+		}
+		// Already paused, e.g. from the Spotify app: the pause fails.
+		p.mu.Lock()
+		p.err = errors.WithMessage(fault.ErrPermission, "already paused")
+		p.mu.Unlock()
+		if _, err := m.Stop(context.Background()); !errors.Is(err, fault.ErrPermission) {
+			t.Fatalf("Stop: %v, want the pause error", err)
+		}
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		if calls := p.Calls(); calls != "pause" {
+			t.Errorf("calls %q, want only the failed pause", calls)
+		}
+	})
+}

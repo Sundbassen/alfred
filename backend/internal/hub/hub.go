@@ -111,12 +111,8 @@ func (h *Hub) serve(ctx context.Context, c *esphome.Conn, assistant *app.Assista
 		hub: h, conn: c, host: host, assistant: assistant, transcriber: transcriber, detector: detector,
 		logger: h.logger.With(slog.String("satellite", c.Name)), announced: make(chan bool, 1), done: make(chan struct{}),
 	}
-	if err := c.Send(&esphomepb.SubscribeVoiceAssistantRequest{
-		Subscribe: true,
-		Flags:     uint32(esphomepb.VoiceAssistantSubscribeFlag_VOICE_ASSISTANT_SUBSCRIBE_API_AUDIO),
-	}); err != nil {
-		return err
-	}
+	// Connected before subscribing: once the satellite sees the
+	// subscription, announcements reach it.
 	h.mu.Lock()
 	h.sessions[s] = struct{}{}
 	h.mu.Unlock()
@@ -127,6 +123,12 @@ func (h *Hub) serve(ctx context.Context, c *esphome.Conn, assistant *app.Assista
 		close(s.done)
 		s.stopRun()
 	}()
+	if err := c.Send(&esphomepb.SubscribeVoiceAssistantRequest{
+		Subscribe: true,
+		Flags:     uint32(esphomepb.VoiceAssistantSubscribeFlag_VOICE_ASSISTANT_SUBSCRIBE_API_AUDIO),
+	}); err != nil {
+		return err
+	}
 	return s.loop(ctx)
 }
 

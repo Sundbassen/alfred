@@ -356,7 +356,7 @@ func TestListPhrasesDontCatchOtherCommands(t *testing.T) {
 	// Commands for other skills, which short list templates ("add {items}",
 	// "read the {list}") used to take as list commands.
 	for _, transcript := range []string{
-		"Add 5 minutes.", "Add 5 minutes to timer.", "Add an alarm for 7 am.", "Remove the alarm.",
+		"Add 5 minutes.", "Add 5 minutes to timer.", "Add 5 minutes to it.", "Remove 5 minutes from it.", "Add an alarm for 7 am.", "Remove the alarm.",
 		"Read the news.", "Put daft punk on the kitchen speaker.",
 	} {
 		if rec, err := m.Recognize(context.Background(), transcript); err == nil && strings.HasPrefix(rec.Intent, "list_") {
@@ -372,7 +372,6 @@ func TestListPhrasesDontCatchOtherCommands(t *testing.T) {
 	for transcript, want := range map[string]string{
 		"Add milk to the shopping list.":      "list_add",
 		"Add milk to shopping list.":          "list_add",
-		"Add milk to it.":                     "list_add",
 		"Remove milk from the shopping list.": "list_remove",
 		"What's on my shopping list?":         "list_read",
 		"Read the list.":                      "list_read",

@@ -140,7 +140,7 @@ func TestCreateAddRead(t *testing.T) {
 		"Make a new list called shopping.", "You already have your shopping list.",
 		"Add milk, eggs and bread to the shopping list.", "Added milk, eggs and bread to your shopping list.",
 		"Add milk to my shopping list.", "Milk is already on your shopping list.",
-		"Add eggs and an apple to it.", "Added apple to your shopping list. Eggs was already on it.",
+		"Add eggs and an apple to the list.", "Added apple to your shopping list. Eggs was already on it.",
 		"Remove the apple from the list.", "Removed apple from your shopping list.",
 		"Put cheese on the shopping list.", "Added cheese to your shopping list.",
 		"What's on my shopping list?", "Your shopping list has 4 items: milk, eggs, bread and cheese.",
@@ -155,8 +155,8 @@ func TestWhichList(t *testing.T) {
 	c.expect(
 		"Create a list called shopping.", "Created your shopping list.",
 		"Start a packing list.", "Created your packing list.",
-		// Just used: "add to it" goes to the packing list.
-		"Add socks to it.", "Added socks to your packing list.",
+		// Just used: "the list" is the packing list.
+		"Add socks to the list.", "Added socks to your packing list.",
 	)
 	c.now = c.now.Add(10 * time.Minute)
 	c.expect(

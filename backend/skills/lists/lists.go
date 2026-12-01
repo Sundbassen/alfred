@@ -119,15 +119,16 @@ func register(r *assistant.Router, store Store, now func() time.Time) {
 		},
 		Help: "keep lists",
 	}, h.create)
-	// Every phrase says "list" (or "it", the list just used): short ones
-	// such as "add {items}" or "read the {list}" would catch other skills'
-	// commands ("add 5 minutes", "read the news") as full template matches.
+	// Every phrase says "list": short ones such as "add {items}", "add
+	// {items} to it" or "read the {list}" would catch other skills' commands
+	// ("add 5 minutes to it", "read the news") as full template matches.
+	// "The list" means the list just used.
 	assistant.Handle(r, assistant.Spec{
 		Description: "Add one or more items to a list",
 		Phrases: []string{
 			"add {items} to the {list} list", "add {items} to my {list} list", "add {items} to {list} list",
 			"put {items} on the {list} list", "put {items} on my {list} list",
-			"add {items} to the list", "add {items} to my list", "add {items} to it",
+			"add {items} to the list", "add {items} to my list",
 			"put {items} on the list", "put {items} on my list",
 		},
 	}, h.add)
@@ -137,7 +138,7 @@ func register(r *assistant.Router, store Store, now func() time.Time) {
 			"remove {items} from the {list} list", "remove {items} from my {list} list",
 			"take {items} off the {list} list", "take {items} off my {list} list",
 			"cross {items} off the {list} list", "cross {items} off my {list} list",
-			"remove {items} from the list", "remove {items} from my list", "remove {items} from it",
+			"remove {items} from the list", "remove {items} from my list",
 			"take {items} off the list", "cross {items} off the list",
 		},
 	}, h.remove)

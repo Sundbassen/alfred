@@ -20,11 +20,6 @@ type Stopper interface {
 	Stop(ctx context.Context) (stopped bool, err error)
 }
 
-// StopperFunc adapts a function to a Stopper.
-type StopperFunc func(ctx context.Context) (bool, error)
-
-func (f StopperFunc) Stop(ctx context.Context) (bool, error) { return f(ctx) }
-
 // NothingText is the reply when nothing was going on.
 const NothingText = "There's nothing to stop."
 

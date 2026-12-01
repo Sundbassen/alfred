@@ -101,18 +101,16 @@ func RegisterSkills(ctx context.Context, r *assistant.Router, cfg Config, out *a
 
 	registerVolume(r, cfg.Volume, logger)
 
-	player, err := registerMusic(r, cfg.Spotify, logger)
+	musicSkill, err := registerMusic(r, cfg.Spotify, logger)
 	if err != nil {
 		return err
 	}
 
 	// "stop" stops the most urgent thing first: a ringing timer, then the
-	// music.
+	// music (and its sleep timer).
 	stoppers := []stop.Stopper{timers}
-	if player != nil {
-		stoppers = append(stoppers, stop.StopperFunc(func(ctx context.Context) (bool, error) {
-			return true, player.Pause(ctx, music.Target{})
-		}))
+	if musicSkill != nil {
+		stoppers = append(stoppers, musicSkill)
 	}
 	stop.Register(r, stoppers...)
 	return nil
@@ -134,9 +132,8 @@ func registerVolume(r *assistant.Router, cfg volumeservice.WpctlConfig, logger *
 }
 
 // registerMusic registers the music skill with Spotify as its provider,
-// unless Spotify is not configured or not logged in (then the player is
-// nil).
-func registerMusic(r *assistant.Router, cfg musicservice.SpotifyConfig, logger *slog.Logger) (music.Player, error) {
+// unless Spotify is not configured or not logged in (then it returns nil).
+func registerMusic(r *assistant.Router, cfg musicservice.SpotifyConfig, logger *slog.Logger) (*music.Music, error) {
 	if cfg.ClientID == "" {
 		logger.Info("Music skill disabled: ALFRED_SPOTIFY_CLIENT_ID is not set")
 		return nil, nil
@@ -149,9 +146,9 @@ func registerMusic(r *assistant.Router, cfg musicservice.SpotifyConfig, logger *
 	if err != nil {
 		return nil, errors.WithMessage(err, "set up Spotify")
 	}
-	music.Register(r, player)
+	m := music.Register(r, player, logger)
 	logger.Info("Music skill enabled", slog.String("provider", "spotify"), slog.String("device", cfg.Device))
-	return player, nil
+	return m, nil
 }
 
 func envOr(key, def string) string {

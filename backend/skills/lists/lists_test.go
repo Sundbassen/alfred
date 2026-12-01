@@ -146,6 +146,7 @@ func TestCreateAddRead(t *testing.T) {
 		"What's on my shopping list?", "Your shopping list has 4 items: milk, eggs, bread and cheese.",
 		"Remove eggs and cheese from the shopping list.", "Removed eggs and cheese from your shopping list.",
 		"Take apples off my shopping list.", "Apples isn't on your shopping list.",
+		"Remove bread, apples and pears from the shopping list.", "Removed bread from your shopping list. Apples and pears weren't on it.",
 		"What lists do I have?", "You have one list: shopping.",
 	)
 }
@@ -210,6 +211,11 @@ func TestNameAndItems(t *testing.T) {
 	} {
 		if got := Name(said); got != want {
 			t.Errorf("Name(%q) = %q, want %q", said, got, want)
+		}
+	}
+	for in, want := range map[string]string{"": "", "milk": "Milk", "éclairs": "Éclairs", "øl and milk": "Øl and milk"} {
+		if got := capitalize(in); got != want {
+			t.Errorf("capitalize(%q) = %q, want %q", in, got, want)
 		}
 	}
 	if got := splitItems("milk, eggs, and bread, some apples and milk"); !slices.Equal(got, []string{"milk", "eggs", "bread", "apples"}) {

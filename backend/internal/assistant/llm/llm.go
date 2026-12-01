@@ -174,8 +174,9 @@ func (r *Recognizer) validate(data []byte, normalized string) (assistant.Recogni
 	// The schema allows every intent's slots; keep the non-empty ones and
 	// require this intent's required ones (optional ones may be missing).
 	slots := make(map[string]string)
+	// Slot values keep their commas, as template slots do.
 	for name, value := range ans.Slots {
-		if value = match.Normalize(value); value != "" {
+		if value = match.NormalizeSlot(value); value != "" {
 			slots[name] = value
 		}
 	}
@@ -183,7 +184,7 @@ func (r *Recognizer) validate(data []byte, normalized string) (assistant.Recogni
 		if !slices.ContainsFunc(rt.Slots, func(s assistant.Slot) bool { return s.Name == name }) {
 			return assistant.Recognition{}, errors.WithMessagef(fault.ErrNotFound, "intent %q has no slot %q", rt.Name, name)
 		}
-		if !containsWords(normalized, value) {
+		if !containsWords(normalized, match.Normalize(value)) {
 			return assistant.Recognition{}, errors.WithMessagef(fault.ErrNotFound,
 				"slot %s=%q is not in the transcript", name, value)
 		}

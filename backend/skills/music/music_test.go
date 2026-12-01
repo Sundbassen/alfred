@@ -214,8 +214,9 @@ func TestSleepTimerCancelled(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		// So does the stop skill's "stop" (Music.Stop).
-		if _, err := a.Respond(context.Background(), "Stop the music in 20 minutes."); err != nil {
+		// So does the stop skill's "stop" (Music.Stop). The duration has a
+		// comma, as whisper writes it.
+		if _, err := a.Respond(context.Background(), "Stop the music in 1 hour, 20 minutes."); err != nil {
 			t.Fatal(err)
 		}
 		if stopped, err := m.Stop(context.Background()); !stopped || err != nil {

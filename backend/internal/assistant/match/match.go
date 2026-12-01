@@ -380,6 +380,12 @@ func Normalize(text string) string {
 	return strings.Join(tokens, " ")
 }
 
+// NormalizeSlot is Normalize for a slot value: it keeps the commas
+// ("milk, eggs and bread"), as template slots do, so skills can split lists.
+func NormalizeSlot(text string) string {
+	return slotText(tokenize(text))
+}
+
 // tokenize is Normalize as tokens, plus which tokens a comma followed in
 // the text ("milk, eggs and bread"), so template slots can keep them.
 func tokenize(text string) (tokens []string, commaAfter []bool) {

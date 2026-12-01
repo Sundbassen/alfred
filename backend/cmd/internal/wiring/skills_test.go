@@ -324,7 +324,7 @@ func TestListsEndToEnd(t *testing.T) {
 	for _, step := range [][2]string{
 		{"Add milk, eggs and bread to the shopping list.", "You don't have a list called shopping. Should I create it?"},
 		{"Yes.", "Added milk, eggs and bread to your shopping list."},
-		// Timer phrases still win over "add {items} to the {list}".
+		// Timer phrases aren't list phrases (every list phrase says "list").
 		{"Set a timer for 10 minutes.", "Timer set for 10 minutes."},
 		{"Add 5 minutes to the timer.", "Your timer now has 15 minutes left."},
 		{"What's on my shopping list?", "Your shopping list has 3 items: milk, eggs and bread."},

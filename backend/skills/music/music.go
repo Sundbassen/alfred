@@ -15,6 +15,7 @@ import (
 	"gitlab.com/tozd/go/errors"
 
 	"github.com/sundbassen/alfred/internal/assistant"
+	"github.com/sundbassen/alfred/internal/assistant/match"
 	"github.com/sundbassen/alfred/internal/platform/fault"
 	"github.com/sundbassen/alfred/internal/spoken"
 )
@@ -211,7 +212,7 @@ func (m *Music) nowPlaying(ctx context.Context, _ NowPlaying) (assistant.Respons
 // stopping the music (Stop) cancels it.
 func (m *Music) sleep(ctx context.Context, in Sleep) (assistant.Response, error) {
 	now := m.now()
-	w, err := spoken.ParseWhen(in.When, now)
+	w, err := spoken.ParseWhen(match.Normalize(in.When), now)
 	if err != nil {
 		return assistant.Response{}, err
 	}

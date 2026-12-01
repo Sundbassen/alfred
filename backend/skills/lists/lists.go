@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"gitlab.com/tozd/go/errors"
 
@@ -308,7 +310,15 @@ func (h *handler) remove(ctx context.Context, in Remove) (assistant.Response, er
 	if len(removed) == 0 {
 		return assistant.Response{Text: capitalize(spoken.JoinOr(items)) + " isn't on " + your(name) + "."}, nil
 	}
-	return assistant.Response{Text: "Removed " + spoken.JoinAnd(removed) + " from " + your(name) + "."}, nil
+	text := "Removed " + spoken.JoinAnd(removed) + " from " + your(name) + "."
+	if missing := without(items, removed); len(missing) > 0 {
+		verb := " wasn't"
+		if len(missing) > 1 {
+			verb = " weren't"
+		}
+		text += " " + capitalize(spoken.JoinAnd(missing)) + verb + " on it."
+	}
+	return assistant.Response{Text: text}, nil
 }
 
 func (h *handler) read(ctx context.Context, in Read) (assistant.Response, error) {
@@ -479,5 +489,6 @@ func capitalize(s string) string {
 	if s == "" {
 		return s
 	}
-	return strings.ToUpper(s[:1]) + s[1:]
+	r, size := utf8.DecodeRuneInString(s)
+	return string(unicode.ToUpper(r)) + s[size:]
 }

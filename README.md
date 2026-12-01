@@ -131,7 +131,7 @@ It repeats every 10 seconds, for up to 5 minutes, until you say "hey alfred, sto
 
 ## Music (Spotify)
 
-The music skill plays Spotify on Alfred's own speaker: "play daft punk", "play a radio with daft punk and justice" (a shuffled mix of only those artists), "pause", "play" (resume), "next song", "go back", "what's playing", "shuffle" / "shuffle off", and a sleep timer: "stop the music in 30 minutes".
+The music skill plays Spotify on Alfred's own speaker: "play daft punk", "play a radio with daft punk and justice" (a shuffled mix of only those artists), "pause", "play" (resume), "next song", "go back", "what's playing", "shuffle" / "shuffle off", and a sleep timer: "stop the music in 30 minutes" ("pause", "stop" or "cancel the sleep timer" cancels it).
 
 Alfred logs in **once** with your own Spotify app (OAuth Authorization Code with PKCE, as in Home Assistant and OpenVoiceOS) and controls playback through the Spotify Web API. It plays on a Spotify Connect receiver running on the same box.
 

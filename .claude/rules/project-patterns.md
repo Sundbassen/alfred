@@ -66,7 +66,7 @@ Recognition, the router and the skills don't change.
 
 **Coordinate skills** (e.g. `skills/stop`: "stop" stops a ringing timer before the music):
 1. The coordinating skill defines the interface it needs (`stop.Stopper`, plus a func adapter).
-2. Wiring passes the other skills' objects (`*clock.Timers`) or adapters over their providers, in priority order. Skills never import each other.
+2. Wiring passes the other skills' objects (`*clock.Timers`, `*music.Music`, as their `Register` or constructor returns them) or adapters over their providers, in priority order. Skills never import each other.
 
 ## Configuration
 

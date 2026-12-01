@@ -201,7 +201,7 @@ func TestSleepTimerCancelled(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := &fakePlayer{}
 		r := assistant.NewRouter()
-		Register(r, p, nil)
+		m := Register(r, p, nil)
 		a := app.NewAssistant(r, match.New(r.Intents()))
 		for _, say := range []string{"Stop the music at 23:00.", "Cancel the sleep timer."} {
 			if _, err := a.Respond(context.Background(), say); err != nil {
@@ -214,10 +214,17 @@ func TestSleepTimerCancelled(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		// So does the stop skill's "stop" (Music.Stop).
+		if _, err := a.Respond(context.Background(), "Stop the music in 20 minutes."); err != nil {
+			t.Fatal(err)
+		}
+		if stopped, err := m.Stop(context.Background()); !stopped || err != nil {
+			t.Fatalf("Stop: %v, %v", stopped, err)
+		}
 		time.Sleep(24 * time.Hour)
 		synctest.Wait()
-		if calls := p.Calls(); calls != "pause" {
-			t.Errorf("calls %q, want only the manual pause", calls)
+		if calls := p.Calls(); calls != "pause,pause" {
+			t.Errorf("calls %q, want only the manual pause and the stop", calls)
 		}
 	})
 }

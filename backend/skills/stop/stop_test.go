@@ -46,9 +46,7 @@ func TestNothingToStop(t *testing.T) {
 
 func TestStopperError(t *testing.T) {
 	r := assistant.NewRouter()
-	Register(r, StopperFunc(func(context.Context) (bool, error) {
-		return true, errors.WithMessage(fault.ErrServiceUnavailable, "spotify")
-	}))
+	Register(r, &fakeStopper{stopped: true, err: errors.WithMessage(fault.ErrServiceUnavailable, "spotify")})
 	if _, err := r.Dispatch(context.Background(), Stop{}); !errors.Is(err, fault.ErrServiceUnavailable) {
 		t.Errorf("err = %v", err)
 	}

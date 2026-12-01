@@ -386,6 +386,23 @@ func NormalizeSlot(text string) string {
 	return slotText(tokenize(text))
 }
 
+// dropDigitCommas removes the commas between digits ("1,000,000"): they
+// group thousands, they don't separate items.
+func dropDigitCommas(s string) string {
+	if !strings.Contains(s, ",") {
+		return s
+	}
+	isDigit := func(c byte) bool { return '0' <= c && c <= '9' }
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == ',' && i > 0 && i+1 < len(s) && isDigit(s[i-1]) && isDigit(s[i+1]) {
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
 // tokenize is Normalize as tokens, plus which tokens a comma followed in
 // the text ("milk, eggs and bread"), so template slots can keep them.
 func tokenize(text string) (tokens []string, commaAfter []bool) {
@@ -402,8 +419,9 @@ func tokenize(text string) (tokens []string, commaAfter []bool) {
 		}
 	}
 	for _, field := range strings.Fields(text) {
-		// Split at commas inside the word too ("milk,eggs").
-		parts := strings.Split(strings.ReplaceAll(field, ";", ","), ",")
+		// Split at commas inside the word too ("milk,eggs"), but not in a
+		// number ("1,000").
+		parts := strings.Split(strings.ReplaceAll(dropDigitCommas(field), ";", ","), ",")
 		for i, word := range parts {
 			word = strings.TrimFunc(word, func(r rune) bool {
 				return r != '\'' && !unicode.IsLetter(r) && !unicode.IsDigit(r)

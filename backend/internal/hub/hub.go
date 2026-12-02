@@ -106,11 +106,19 @@ func (h *Hub) Run(ctx context.Context, assistant *app.Assistant, transcriber voi
 	go func() { errc <- h.media.serve() }()
 
 	var wg sync.WaitGroup
-	keep := func(cfg esphome.Config) *link {
+	// keep keeps a satellite connected, once after (if set) is closed.
+	keep := func(cfg esphome.Config, after <-chan struct{}) *link {
 		ctx, stop := context.WithCancel(ctx)
 		l := &link{address: cfg.Address, stop: stop, done: make(chan struct{})}
 		wg.Go(func() {
 			defer close(l.done)
+			if after != nil {
+				select {
+				case <-after:
+				case <-ctx.Done():
+					return
+				}
+			}
 			esphome.Keep(ctx, cfg, h.logger, func(ctx context.Context, c *esphome.Conn) error {
 				return h.serve(ctx, c, p, stop)
 			})
@@ -118,7 +126,7 @@ func (h *Hub) Run(ctx context.Context, assistant *app.Assistant, transcriber voi
 		return l
 	}
 	for _, sat := range h.cfg.Satellites {
-		keep(sat)
+		keep(sat, nil)
 	}
 	if h.cfg.Discover != nil {
 		found := make(chan esphome.Service)
@@ -152,8 +160,8 @@ func (h *Hub) Run(ctx context.Context, assistant *app.Assistant, transcriber voi
 // alone until its address changes. (Known gap: a satellite left alone as
 // already connected stays alone when that other connection then fails,
 // e.g. one configured in ALFRED_SATELLITES that moved; a proper way for
-// the hub and satellites to find each other is a follow-up.)
-func (h *Hub) discovered(ctx context.Context, found <-chan esphome.Service, keep func(esphome.Config) *link) {
+// the hub and satellites to find each other is #65.)
+func (h *Hub) discovered(ctx context.Context, found <-chan esphome.Service, keep func(esphome.Config, <-chan struct{}) *link) {
 	links := make(map[string]*link)    // by MAC, or name without one
 	skipped := make(map[string]string) // devices without a key: id → address
 	for {
@@ -180,25 +188,25 @@ func (h *Hub) discovered(ctx context.Context, found <-chan esphome.Service, keep
 				l.stop()
 				delete(links, id)
 			}
-			if skipped[id] != s.Address {
+			if !s.Has(skipped[id]) {
 				skipped[id] = s.Address
-				h.logger.Warn("Satellite left out: it uses an API encryption key, and none is configured for it",
+				// It may be a smart plug: the hub can't tell before
+				// connecting.
+				h.logger.Info("ESPHome device left out: it uses an API encryption key and none is configured (add it to the satellite keys if it's a satellite)",
 					slog.String("name", s.Name), slog.String("address", s.Address))
 			}
 			continue
 		}
 		delete(skipped, id)
+		var after <-chan struct{}
 		if l != nil {
-			// Moved: let the old connection go (and its MAC) first.
+			// Moved: the new link waits for the old one (and its MAC) to
+			// let go, without holding up this loop.
 			l.stop()
-			select {
-			case <-l.done:
-			case <-ctx.Done():
-				return
-			}
+			after = l.done
 		}
 		h.logger.Info("Found ESPHome device", slog.String("name", s.Name), slog.String("address", s.Address))
-		links[id] = keep(esphome.Config{Address: s.Address, Key: key, ClientInfo: clientInfo})
+		links[id] = keep(esphome.Config{Address: s.Address, Key: key, ClientInfo: clientInfo}, after)
 	}
 }
 

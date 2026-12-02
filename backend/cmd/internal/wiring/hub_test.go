@@ -18,9 +18,9 @@ func TestSatelliteKeys(t *testing.T) {
 	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	key, err := SatelliteKeys(path)
-	if err != nil {
-		t.Fatal(err)
+	key, n, err := SatelliteKeys(path)
+	if err != nil || n != 2 {
+		t.Fatalf("SatelliteKeys: %d keys, %v", n, err)
 	}
 	for _, tc := range []struct {
 		s    esphome.Service
@@ -40,7 +40,7 @@ func TestSatelliteKeys(t *testing.T) {
 	if err := os.Chmod(path, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := SatelliteKeys(path); !errors.Is(err, fault.ErrInvalidValue) {
+	if _, _, err := SatelliteKeys(path); !errors.Is(err, fault.ErrInvalidValue) {
 		t.Errorf("a 0644 keys file: %v, want ErrInvalidValue", err)
 	}
 
@@ -51,7 +51,7 @@ func TestSatelliteKeys(t *testing.T) {
 	if err := os.Chmod(path, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := SatelliteKeys(path); !errors.Is(err, fault.ErrInvalidValue) {
+	if _, _, err := SatelliteKeys(path); !errors.Is(err, fault.ErrInvalidValue) {
 		t.Errorf("a malformed key: %v, want ErrInvalidValue", err)
 	}
 
@@ -62,13 +62,13 @@ func TestSatelliteKeys(t *testing.T) {
 	if err := os.Chmod(path, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := SatelliteKeys(path); !errors.Is(err, fault.ErrDecoding) {
+	if _, _, err := SatelliteKeys(path); !errors.Is(err, fault.ErrDecoding) {
 		t.Errorf("a broken keys file: %v, want ErrDecoding", err)
 	}
 
 	// Missing: no keys.
-	key, err = SatelliteKeys(filepath.Join(t.TempDir(), "missing.json"))
-	if err != nil || key(esphome.Service{Name: "kitchen"}) != "" {
+	key, n, err = SatelliteKeys(filepath.Join(t.TempDir(), "missing.json"))
+	if err != nil || n != 0 || key(esphome.Service{Name: "kitchen"}) != "" {
 		t.Errorf("missing keys file: %v", err)
 	}
 }

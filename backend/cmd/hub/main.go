@@ -57,10 +57,12 @@ func run(vad string, verbose bool, logger *slog.Logger) error {
 	// Keys for discovered satellites (configured ones carry their own).
 	var keys func(esphome.Service) string
 	if cfg.Hub.Discovery {
+		var n int
 		var err error
-		if keys, err = wiring.SatelliteKeys(cfg.Hub.KeysFile); err != nil {
+		if keys, n, err = wiring.SatelliteKeys(cfg.Hub.KeysFile); err != nil {
 			return err
 		}
+		logger.Info("Satellite keys", slog.String("file", cfg.Hub.KeysFile), slog.Int("keys", n))
 	}
 
 	synth, err := espeak.New(espeak.Config{Logger: logger})

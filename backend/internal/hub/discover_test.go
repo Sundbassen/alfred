@@ -242,7 +242,11 @@ func TestMissingKeyWarnedOncePerAddress(t *testing.T) {
 	moved.Address, moved.Addresses = "127.0.0.1:1", nil
 	disc <- moved
 	disc <- found(d) // back at the first address: warned again
-	const warning = "Satellite left out: it uses an API encryption key"
+	// Announced with a second address first: the same device, not warned.
+	two := found(d)
+	two.Address, two.Addresses = "127.0.0.1:2", []string{"127.0.0.1:2", d.Addr()}
+	disc <- two
+	const warning = "ESPHome device left out: it uses an API encryption key"
 	deadline := time.Now().Add(3 * time.Second)
 	for l.count(warning) < 3 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)

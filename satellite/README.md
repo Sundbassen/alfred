@@ -76,7 +76,9 @@ satellite gets a new address, the hub moves over to it.
   {"home-assistant-voice-0a1b2c": "px7tsbK3C7bp…"}
   ```
 
-  An encrypted satellite without a key is left out, with a warning.
+  An encrypted device without a key is left out, with a log line (the hub
+  can't tell a satellite from a smart plug before connecting). At startup the
+  hub logs the file and how many keys it holds.
 - `ALFRED_SATELLITE_NAMES`: limit discovery to these devices, comma-separated
   names (as the hub logs them) or friendly names where the device announces one
   (ESPHome does, linux-voice-assistant doesn't).
@@ -86,7 +88,7 @@ satellite gets a new address, the hub moves over to it.
   encryption key. A satellite both configured and discovered is connected once.
   **Known gap:** if it then moves to a new address, the hub can lose it until
   restarted; prefer discovery alone. A proper way for the hub and satellites to
-  find each other is a follow-up.
+  find each other is [#65](https://github.com/Sundbassen/alfred/issues/65).
 - `ALFRED_HUB_MEDIA_ADDR`: where satellites fetch replies from (default
   `:7301`). The hub gives each satellite URLs with the address it reached the
   satellite from, so satellites must be able to reach this port.

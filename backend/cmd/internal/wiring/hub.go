@@ -74,31 +74,31 @@ func allowed(names []string, s esphome.Service) bool {
 //	{"home-assistant-voice-0a1b2c": "px7tsbK3C7bp…", "aa:bb:cc:dd:ee:ff": "…"}
 //
 // It must not be readable by others (mode 0600): fault.ErrInvalidValue
-// otherwise. A missing file means no keys.
-func SatelliteKeys(path string) (func(esphome.Service) string, error) {
+// otherwise. A missing file means no keys. n is how many keys it holds.
+func SatelliteKeys(path string) (key func(esphome.Service) string, n int, err error) {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return func(esphome.Service) string { return "" }, nil
+		return func(esphome.Service) string { return "" }, 0, nil
 	}
 	if err != nil {
-		return nil, errors.WithMessagef(err, "satellite keys %s", path)
+		return nil, 0, errors.WithMessagef(err, "satellite keys %s", path)
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return nil, errors.WithMessagef(err, "satellite keys %s", path)
+		return nil, 0, errors.WithMessagef(err, "satellite keys %s", path)
 	}
 	if info.Mode().Perm()&0o077 != 0 {
-		return nil, errors.WithMessagef(fault.ErrInvalidValue, "satellite keys %s can be read by others: chmod 600 it", path)
+		return nil, 0, errors.WithMessagef(fault.ErrInvalidValue, "satellite keys %s can be read by others: chmod 600 it", path)
 	}
 	var raw map[string]string
 	if err := json.NewDecoder(f).Decode(&raw); err != nil {
-		return nil, errors.WithMessagef(errors.Prefix(err, fault.ErrDecoding), "satellite keys %s", path)
+		return nil, 0, errors.WithMessagef(errors.Prefix(err, fault.ErrDecoding), "satellite keys %s", path)
 	}
 	keys := make(map[string]string, len(raw))
 	for id, key := range raw {
 		if err := esphome.CheckKey(key); err != nil {
-			return nil, errors.WithMessagef(err, "satellite keys %s: %s", path, id)
+			return nil, 0, errors.WithMessagef(err, "satellite keys %s: %s", path, id)
 		}
 		keys[normalizeID(id)] = key
 	}
@@ -109,7 +109,7 @@ func SatelliteKeys(path string) (func(esphome.Service) string, error) {
 			}
 		}
 		return keys[strings.ToLower(s.Name)]
-	}, nil
+	}, len(raw), nil
 }
 
 // normalizeID writes a MAC address like esphome.NormalizeMAC and a device

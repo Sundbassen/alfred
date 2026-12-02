@@ -32,7 +32,23 @@ make laptop DEBUG=1   # with its debug log
 
 The satellite listens on port 6053 (`PORT=…` to change it) and announces itself
 over mDNS as `alfred-laptop` (`NAME=…`). This version talks plaintext; the ESP32
-speakers will use ESPHome's encryption.
+speakers will use ESPHome's encryption. It listens only on the address of the
+default network interface (its log: `Server started (host=…)`), not on
+127.0.0.1, so the hub connects to that address.
+
+**The wake sound:** when it hears "hey alfred", the satellite plays a short
+chime and streams the command at the same time, so you can say "hey alfred,
+what time is it" in one go.
+
+- `WAKE_SOUND=<file>` plays another sound (an absolute path, or one relative
+  to `satellite/`), and `WAKE_SOUND=none` plays nothing.
+- `LISTEN_DURING_CHIME=0` waits until the sound has played out before
+  streaming (linux-voice-assistant's default): at least about 0.9 s, even with
+  a short sound or `none`. Anything said meanwhile is lost, so you have to
+  pause after the wake word.
+
+Not verified yet: the mic hears the chime too, and whether that ever upsets
+the hub's speech recognition.
 
 ## The hub
 
@@ -42,7 +58,7 @@ second terminal:
 
 ```sh
 cd backend
-ALFRED_SATELLITES=127.0.0.1:6053 make hub-run      # V=1 for debug logs
+ALFRED_SATELLITES=<satellite-ip>:6053 make hub-run   # V=1 for debug logs
 ```
 
 - `ALFRED_SATELLITES`: comma-separated `host:port`, or `host:port#key` for a

@@ -248,7 +248,7 @@ func TestVolumeCommandCancelled(t *testing.T) {
 }
 
 func TestVolumeTargetLeaves(t *testing.T) {
-	// The satellite that heard the latest command disconnects: the volume
+	// The satellite that last heard its wake word disconnects: the volume
 	// goes to the one still connected.
 	kitchen := esphometest.StartWith(t, esphometest.Options{Name: "kitchen", MAC: "02:00:00:00:00:0a"})
 	bedroom := esphometest.StartWith(t, esphometest.Options{Name: "bedroom", MAC: "02:00:00:00:00:0b"})
@@ -293,8 +293,9 @@ func TestVolumeZeroOnESPHome(t *testing.T) {
 }
 
 func TestVolumeZeroWhileMutedOnLinuxVoiceAssistant(t *testing.T) {
-	// "Set the volume to 0" while muted: linux-voice-assistant reports
-	// "muted, 0", which is done at once, and unmuting leaves it at 0.
+	// "Set the volume to 0" while muted on linux-voice-assistant: the hub's
+	// copy already shows it muted, so it's done without a wait, and the
+	// volume is 0 from then on, also after unmuting.
 	d := esphometest.StartWith(t, esphometest.Options{Name: "laptop", MuteZeroesVolume: true})
 	h := runHub(t, Config{Satellites: []esphome.Config{{Address: d.Addr()}}})
 	wantSubscribed(t, d)
@@ -309,6 +310,7 @@ func TestVolumeZeroWhileMutedOnLinuxVoiceAssistant(t *testing.T) {
 	if took := time.Since(began); took > commandWait/2 {
 		t.Errorf("SetVolume(0) while muted took %v, want no wait for a report", took)
 	}
+	wantVolume(t, h, 0, true)
 	if err := h.SetMute(ctx, false); err != nil {
 		t.Fatal(err)
 	}

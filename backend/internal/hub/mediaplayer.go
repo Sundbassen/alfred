@@ -200,9 +200,9 @@ func (h *Hub) SetVolume(ctx context.Context, level float64) error {
 		return err
 	}
 	v := float32(min(max(level, 0), 1))
-	// Volume 0 while muted on a device that mutes by zeroing the volume:
-	// it reports "muted, 0" as before, so the hub's copy, already muted,
-	// counts as done; the volume it restores on unmute is 0 now.
+	// Volume 0 on a device that mutes by zeroing the volume: while muted it
+	// reports "muted, 0" as before, so the hub's copy, already muted, counts
+	// as done; afterwards the volume (the one it restores on unmute) is 0.
 	zeroWhileMuted := s.entities.muteZeroesVolume && v < 0.001
 	err = s.command(ctx, &esphomepb.MediaPlayerCommandRequest{HasVolume: true, Volume: v},
 		func(p mediaPlayer) bool {

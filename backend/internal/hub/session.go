@@ -102,6 +102,9 @@ func (s *session) startRun(ctx context.Context, req *esphomepb.VoiceAssistantReq
 	// Port 0: the audio comes over this API connection. The run becomes
 	// current only once the satellite has its answer (no audio comes
 	// before), so a failed send leaves no run that never finishes.
+	// It heard its wake word, whether or not the run starts: requests
+	// without a satellite of their own go to it.
+	s.hub.heard(s)
 	if err := s.conn.Send(&esphomepb.VoiceAssistantResponse{Port: 0}); err != nil {
 		cancel()
 		return
@@ -109,7 +112,6 @@ func (s *session) startRun(ctx context.Context, req *esphomepb.VoiceAssistantReq
 	s.mu.Lock()
 	s.run = r
 	s.mu.Unlock()
-	s.hub.heard(s)
 	go func() {
 		defer close(r.done)
 		defer cancel()

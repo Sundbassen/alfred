@@ -4,6 +4,7 @@ package tts
 import (
 	"context"
 	"log/slog"
+	"strings"
 )
 
 // Speaker says text out loud. Speak blocks until playback finishes.
@@ -15,6 +16,31 @@ type Speaker interface {
 // playing it: for a hub that sends the audio to a satellite.
 type Synthesizer interface {
 	Synthesize(ctx context.Context, text string) ([]byte, error)
+}
+
+// Player plays WAV file bytes, blocking until they have played (e.g.
+// sound.Player).
+type Player interface {
+	Play(ctx context.Context, wav []byte) error
+}
+
+// SynthSpeaker is a Speaker that synthesizes with a Synthesizer and plays
+// the audio with a Player: for voices that only synthesize (Piper).
+type SynthSpeaker struct {
+	Synth  Synthesizer
+	Player Player
+}
+
+// Speak says text out loud.
+func (s SynthSpeaker) Speak(ctx context.Context, text string) error {
+	if strings.TrimSpace(text) == "" {
+		return nil
+	}
+	wav, err := s.Synth.Synthesize(ctx, text)
+	if err != nil {
+		return err
+	}
+	return s.Player.Play(ctx, wav)
 }
 
 type logSpeaker struct {

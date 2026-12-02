@@ -25,16 +25,16 @@ import (
 	"github.com/sundbassen/alfred/internal/platform/logging"
 	"github.com/sundbassen/alfred/internal/store"
 	"github.com/sundbassen/alfred/internal/voice"
-	"github.com/sundbassen/alfred/internal/voice/tts/espeak"
 )
 
 func main() {
 	vad := flag.String("vad", "rms", "silence detector for endpointing: rms or silero")
+	ttsEngine := flag.String("tts", "auto", "voice: auto (Piper if installed, else espeak-ng), piper or espeak")
 	verbose := flag.Bool("v", false, "verbose: debug logs and whisper.cpp output")
 	flag.Parse()
 	logger := logging.New(*verbose)
 
-	if err := run(*vad, *verbose, logger); err != nil {
+	if err := run(*vad, *ttsEngine, *verbose, logger); err != nil {
 		logger.Error("Hub failed", slog.String("error", err.Error()))
 		if errors.Is(err, errNoSatellites) {
 			os.Exit(2)
@@ -46,7 +46,7 @@ func main() {
 // errNoSatellites is a usage error: exit code 2.
 var errNoSatellites = errors.Base("no satellites: discovery is off (ALFRED_SATELLITE_DISCOVERY) and ALFRED_SATELLITES is empty (see satellite/README.md)")
 
-func run(vad string, verbose bool, logger *slog.Logger) error {
+func run(vad, ttsEngine string, verbose bool, logger *slog.Logger) error {
 	// SIGHUP too (a closed terminal, a dropped ssh): the receivers run in
 	// their own process groups and only stop when the hub stops them.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
@@ -67,10 +67,11 @@ func run(vad string, verbose bool, logger *slog.Logger) error {
 		logger.Info("Satellite keys", slog.String("file", cfg.Hub.KeysFile), slog.Int("keys", n))
 	}
 
-	synth, err := espeak.New(espeak.Config{Logger: logger})
+	synth, closeVoice, err := wiring.StartVoice(ctx, cfg, ttsEngine, logger)
 	if err != nil {
 		return err
 	}
+	defer closeVoice()
 	h, err := hub.New(hub.Config{
 		Satellites:  cfg.Hub.Satellites,
 		Discover:    wiring.SatelliteDiscovery(cfg.Hub, logger),

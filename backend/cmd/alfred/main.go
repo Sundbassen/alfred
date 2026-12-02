@@ -18,13 +18,12 @@ import (
 	"github.com/sundbassen/alfred/internal/voice/mic"
 	"github.com/sundbassen/alfred/internal/voice/sound"
 	"github.com/sundbassen/alfred/internal/voice/tts"
-	"github.com/sundbassen/alfred/internal/voice/tts/espeak"
 	"gitlab.com/tozd/go/errors"
 )
 
 func main() {
 	vad := flag.String("vad", "rms", "silence detector: rms (adaptive RMS) or silero (Silero VAD)")
-	ttsEngine := flag.String("tts", "espeak", "response voice: espeak (espeak-ng) or none (log only)")
+	ttsEngine := flag.String("tts", "auto", "response voice: auto (Piper if installed, else espeak-ng), piper, espeak or none (log only)")
 	save := flag.Bool("save", false,
 		"save wake word clips, near misses and commands as wav files in .recordings (for training and debugging)")
 	nearMiss := flag.Float64("near-miss", 0.005,
@@ -36,15 +35,17 @@ func main() {
 	// Create logger
 	logger := logging.New(*verbose)
 
-	speaker, err := newSpeaker(*ttsEngine, logger)
-	if err != nil {
-		logger.Error("Failed to create speaker", slog.Any("error", err))
-		os.Exit(1)
-	}
+	cfg := wiring.ConfigFromEnv()
 	player, err := sound.New()
 	if err != nil {
 		logger.Warn("No chime for timers (install paplay)", slog.String("error", err.Error()))
 	}
+	speaker, closeVoice, err := newSpeaker(*ttsEngine, cfg, player, logger)
+	if err != nil {
+		logger.Error("Failed to create speaker", slog.Any("error", err))
+		os.Exit(1)
+	}
+	defer closeVoice()
 	// Replies and timers share one output, so they never talk over each other.
 	out := app.NewOutput(speaker, player)
 
@@ -59,7 +60,6 @@ func main() {
 	// Create the speech pipeline: streaming wake word detection followed by
 	// command endpointing and transcription
 	router := assistant.NewRouter()
-	cfg := wiring.ConfigFromEnv()
 	db, err := store.Open(context.Background(), cfg.DB)
 	if err != nil {
 		logger.Error("Failed to open the database", slog.String("path", cfg.DB), slog.Any("error", err))
@@ -191,15 +191,26 @@ func main() {
 	}
 }
 
-func newSpeaker(engine string, logger *slog.Logger) (tts.Speaker, error) {
-	switch engine {
-	case "espeak":
-		return espeak.New(espeak.Config{Logger: logger})
-	case "none":
-		return tts.NewLogSpeaker(logger), nil
-	default:
-		return nil, errors.WithMessagef(fault.ErrInvalidValue, "unknown -tts %q (want espeak or none)", engine)
+// newSpeaker returns the voice for engine (auto, piper, espeak or none).
+// Piper only synthesizes, so its audio plays through player (paplay).
+func newSpeaker(engine string, cfg wiring.Config, player *sound.Player, logger *slog.Logger) (tts.Speaker, func(), error) {
+	if engine == "none" {
+		return tts.NewLogSpeaker(logger), func() {}, nil
 	}
+	if engine == "piper" && player == nil {
+		return nil, nil, errors.WithMessage(fault.ErrNotFound, "-tts piper plays through paplay, which isn't installed")
+	}
+	if engine == "auto" && player == nil {
+		engine = "espeak" // Piper's audio would have nothing to play it
+	}
+	synth, closeVoice, err := wiring.StartVoice(context.Background(), cfg, engine, logger)
+	if err != nil {
+		return nil, nil, err
+	}
+	if s, ok := synth.(tts.Speaker); ok { // espeak-ng plays by itself
+		return s, closeVoice, nil
+	}
+	return tts.SynthSpeaker{Synth: synth, Player: player}, closeVoice, nil
 }
 
 func say(ctx context.Context, out *app.Output, logger *slog.Logger, text string) {

@@ -1,4 +1,4 @@
-.PHONY: build all install clean prereqs run hub-run librespot-login review replay wakestats test vet layers spotify-login sqlc sqlc-diff proto proto-diff
+.PHONY: build all install install-piper clean prereqs run hub-run librespot-login review replay wakestats test vet layers spotify-login sqlc sqlc-diff proto proto-diff
 
 # Native dependencies live in a project-local, gitignored directory (not
 # /tmp, which is wiped on reboot). Override with make install DEPS_DIR=...
@@ -34,6 +34,12 @@ LLAMA_CMAKE_FLAGS ?=
 
 # llama-server binary for the app (wiring.ConfigFromEnv)
 export ALFRED_LLAMA_SERVER := $(LLAMA_DIR)/build-server/bin/llama-server
+
+# Piper, Alfred's natural voice (GPL-3.0, run as a separate program): a
+# virtualenv with piper-tts and its HTTP server (make install-piper).
+PIPER_VERSION := 1.8.0
+PIPER_DIR := $(DEPS_DIR)/piper
+export ALFRED_PIPER_PYTHON := $(PIPER_DIR)/bin/python
 
 # CGO flags. The rpath lets ./alfred and the tools find libwhisper/libggml
 # without LD_LIBRARY_PATH.
@@ -128,6 +134,17 @@ build:
 # (see satellite/README.md). V=1 adds debug logs.
 hub-run: build
 	./hub $(if $(V),-v)
+
+# Set up Piper, the natural voice: a virtualenv with piper-tts (pinned) and
+# its HTTP server, in .deps/piper. Then ./download-model.sh --tts for the
+# voice. It needs Python 3.9-3.13 (looked for by name, newest first).
+install-piper:
+	@py=$$(for v in python3.13 python3.12 python3.11 python3.10 python3.9; do command -v $$v && break; done); \
+	if [ -z "$$py" ]; then echo "Piper needs Python 3.9-3.13 (python3.11, ...)"; exit 1; fi; \
+	echo "Setting up Piper $(PIPER_VERSION) with $$py in $(PIPER_DIR)..."; \
+	"$$py" -m venv $(PIPER_DIR) && \
+	$(PIPER_DIR)/bin/pip install -q "piper-tts[http]==$(PIPER_VERSION)"
+	@echo "Piper installed; now ./download-model.sh --tts"
 
 # Log in to Spotify once for the satellites' Spotify Connect receivers
 # (librespot, run by the hub): opens a browser for the login and caches it.

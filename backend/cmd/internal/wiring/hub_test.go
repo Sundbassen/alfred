@@ -13,7 +13,8 @@ import (
 
 func TestSatelliteKeys(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "satellites.json")
-	data := `{"Home-Assistant-Voice-0a1b2c": "byname=", "AA:BB:CC:DD:EE:FF": "bymac="}`
+	const byName, byMAC = "px7tsbK3C7bpXHr2OevEV2ZMg/FXNUw4ZJUmhRZhFHo=", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+	data := `{"Home-Assistant-Voice-0a1b2c": "` + byName + `", "AA:BB:CC:DD:EE:FF": "` + byMAC + `"}`
 	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -25,9 +26,9 @@ func TestSatelliteKeys(t *testing.T) {
 		s    esphome.Service
 		want string
 	}{
-		{esphome.Service{Name: "home-assistant-voice-0a1b2c"}, "byname="},
-		{esphome.Service{Name: "other", MAC: "aabbccddeeff"}, "bymac="},
-		{esphome.Service{Name: "home-assistant-voice-0a1b2c", MAC: "aabbccddeeff"}, "bymac="},
+		{esphome.Service{Name: "home-assistant-voice-0a1b2c"}, byName},
+		{esphome.Service{Name: "other", MAC: "aabbccddeeff"}, byMAC},
+		{esphome.Service{Name: "home-assistant-voice-0a1b2c", MAC: "aabbccddeeff"}, byMAC},
 		{esphome.Service{Name: "kitchen", MAC: "020000000001"}, ""},
 	} {
 		if got := key(tc.s); got != tc.want {
@@ -41,6 +42,17 @@ func TestSatelliteKeys(t *testing.T) {
 	}
 	if _, err := SatelliteKeys(path); !errors.Is(err, fault.ErrInvalidValue) {
 		t.Errorf("a 0644 keys file: %v, want ErrInvalidValue", err)
+	}
+
+	// A malformed key: refused at startup, not per device later.
+	if err := os.WriteFile(path, []byte(`{"kitchen": "short"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SatelliteKeys(path); !errors.Is(err, fault.ErrInvalidValue) {
+		t.Errorf("a malformed key: %v, want ErrInvalidValue", err)
 	}
 
 	// Not JSON.

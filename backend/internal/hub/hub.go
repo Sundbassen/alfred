@@ -9,6 +9,7 @@ import (
 	"context"
 	"log/slog"
 	"net"
+	"slices"
 	"sync"
 
 	"gitlab.com/tozd/go/errors"
@@ -26,8 +27,8 @@ type Config struct {
 	// Satellites are the devices to connect to.
 	Satellites []esphome.Config
 	// Discover, if set, finds satellites on the network until ctx ends
-	// (esphome.Browse, through wiring's filter). The hub connects to each
-	// device it reports, and again when the device's address changes.
+	// (e.g. esphome.Browse). The hub connects to each device it reports, and
+	// again when the device's address changes.
 	Discover func(ctx context.Context, found func(esphome.Service))
 	// Key returns a discovered device's API encryption key, "" for none.
 	// An encrypted device without one is left out. nil: no keys.
@@ -64,6 +65,12 @@ func New(cfg Config) (*Hub, error) {
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.New(slog.DiscardHandler)
+	}
+	cfg.Satellites = slices.Clone(cfg.Satellites)
+	for i := range cfg.Satellites {
+		if cfg.Satellites[i].ClientInfo == "" {
+			cfg.Satellites[i].ClientInfo = clientInfo
+		}
 	}
 	m, err := newMedia(cfg.MediaAddr)
 	if err != nil {
@@ -142,7 +149,10 @@ func (h *Hub) Run(ctx context.Context, assistant *app.Assistant, transcriber voi
 // discovered connects to each device Discover finds: when it's first seen,
 // and again at its new address when that changes. A device left alone
 // (not a voice satellite, already connected, a configuration error) stays
-// alone until its address changes.
+// alone until its address changes. (Known gap: a satellite left alone as
+// already connected stays alone when that other connection then fails,
+// e.g. one configured in ALFRED_SATELLITES that moved; a proper way for
+// the hub and satellites to find each other is a follow-up.)
 func (h *Hub) discovered(ctx context.Context, found <-chan esphome.Service, keep func(esphome.Config) *link) {
 	links := make(map[string]*link)    // by MAC, or name without one
 	skipped := make(map[string]string) // devices without a key: id → address
@@ -158,7 +168,7 @@ func (h *Hub) discovered(ctx context.Context, found <-chan esphome.Service, keep
 			id = s.Name
 		}
 		l := links[id]
-		if l != nil && l.address == s.Address {
+		if l != nil && s.Has(l.address) {
 			continue
 		}
 		var key string
@@ -166,6 +176,10 @@ func (h *Hub) discovered(ctx context.Context, found <-chan esphome.Service, keep
 			key = h.cfg.Key(s)
 		}
 		if s.Encrypted && key == "" {
+			if l != nil { // moved, and now it can't be connected to
+				l.stop()
+				delete(links, id)
+			}
 			if skipped[id] != s.Address {
 				skipped[id] = s.Address
 				h.logger.Warn("Satellite left out: it uses an API encryption key, and none is configured for it",
@@ -183,7 +197,7 @@ func (h *Hub) discovered(ctx context.Context, found <-chan esphome.Service, keep
 				return
 			}
 		}
-		h.logger.Info("Found satellite", slog.String("name", s.Name), slog.String("address", s.Address))
+		h.logger.Info("Found ESPHome device", slog.String("name", s.Name), slog.String("address", s.Address))
 		links[id] = keep(esphome.Config{Address: s.Address, Key: key, ClientInfo: clientInfo})
 	}
 }

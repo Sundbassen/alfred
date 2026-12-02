@@ -125,6 +125,13 @@ func Dial(ctx context.Context, cfg Config) (*Conn, error) {
 	return c, nil
 }
 
+// CheckKey reports a malformed API encryption key (fault.ErrInvalidValue);
+// "" (plaintext) is fine.
+func CheckKey(key string) error {
+	_, err := decodeKey(key)
+	return err
+}
+
 // decodeKey decodes an API encryption key; nil for "" (plaintext).
 func decodeKey(key string) ([]byte, error) {
 	if key == "" {

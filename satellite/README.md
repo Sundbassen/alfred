@@ -31,8 +31,8 @@ make laptop DEBUG=1   # with its debug log
 ```
 
 The satellite listens on port 6053 (`PORT=…` to change it) and announces itself
-over mDNS as `lva-<mac>`, with `alfred-laptop` as its friendly name (`NAME=…`),
-which the hub finds by itself. This version talks plaintext; the ESP32
+over mDNS as `lva-<mac>`, which the hub finds by itself. `alfred-laptop`
+(`NAME=…`) is its friendly name in its device info, not in mDNS. This version talks plaintext; the ESP32
 speakers will use ESPHome's encryption. It listens only on the address of the
 default network interface (its log: `Server started (host=…)`), not on
 127.0.0.1, so the hub connects to that address.
@@ -62,8 +62,8 @@ cd backend
 make hub-run   # V=1 for debug logs
 ```
 
-It logs `Found satellite name=… address=…` for each one, and connects to every
-ESPHome device that has a voice assistant. Other ESPHome devices on the network
+It logs `Found ESPHome device name=… address=…` for each device it finds, and
+keeps every one that has a voice assistant. Other ESPHome devices on the network
 (smart plugs and the like) are connected to once and then left alone. When a
 satellite gets a new address, the hub moves over to it.
 
@@ -84,6 +84,9 @@ satellite gets a new address, the hub moves over to it.
 - `ALFRED_SATELLITES`: satellites to connect to by address as well,
   comma-separated `host:port`, or `host:port#key` for a device with an API
   encryption key. A satellite both configured and discovered is connected once.
+  **Known gap:** if it then moves to a new address, the hub can lose it until
+  restarted; prefer discovery alone. A proper way for the hub and satellites to
+  find each other is a follow-up.
 - `ALFRED_HUB_MEDIA_ADDR`: where satellites fetch replies from (default
   `:7301`). The hub gives each satellite URLs with the address it reached the
   satellite from, so satellites must be able to reach this port.

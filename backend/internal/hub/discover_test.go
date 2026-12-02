@@ -3,6 +3,8 @@ package hub
 import (
 	"context"
 	"log/slog"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -35,7 +37,9 @@ func runHub(t *testing.T, cfg Config) *Hub {
 	cfg.MediaAddr = "127.0.0.1:0"
 	cfg.Synthesizer = fakeSynth{}
 	cfg.NewSilenceDetector = func() (voice.SilenceDetector, error) { return zeroSilence{}, nil }
-	cfg.Logger = slog.New(slog.DiscardHandler)
+	if cfg.Logger == nil {
+		cfg.Logger = slog.New(slog.DiscardHandler)
+	}
 	h, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -195,4 +199,92 @@ func TestDiscoveredSatelliteNeedsItsKey(t *testing.T) {
 	disc2 <- found(d)
 	wantConnected(t, d)
 	wantSubscribed(t, d)
+}
+
+// logs collects log messages.
+type logs struct {
+	mu   sync.Mutex
+	msgs []string
+}
+
+func (l *logs) Enabled(context.Context, slog.Level) bool { return true }
+func (l *logs) Handle(_ context.Context, r slog.Record) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.msgs = append(l.msgs, r.Message)
+	return nil
+}
+func (l *logs) WithAttrs([]slog.Attr) slog.Handler { return l }
+func (l *logs) WithGroup(string) slog.Handler      { return l }
+
+// count is how many messages start with prefix.
+func (l *logs) count(prefix string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for _, m := range l.msgs {
+		if strings.HasPrefix(m, prefix) {
+			n++
+		}
+	}
+	return n
+}
+
+func TestMissingKeyWarnedOncePerAddress(t *testing.T) {
+	d := esphometest.StartWith(t, esphometest.Options{Name: "kitchen", Key: testKey})
+	var l logs
+	disc := make(fakeDiscovery)
+	runHub(t, Config{Discover: disc.discover, Logger: slog.New(&l)})
+	for range 3 {
+		disc <- found(d)
+	}
+	moved := found(d)
+	moved.Address, moved.Addresses = "127.0.0.1:1", nil
+	disc <- moved
+	disc <- found(d) // back at the first address: warned again
+	const warning = "Satellite left out: it uses an API encryption key"
+	deadline := time.Now().Add(3 * time.Second)
+	for l.count(warning) < 3 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if n := l.count(warning); n != 3 {
+		t.Errorf("%d warnings for 5 reports, 3 of them at a new address, want 3", n)
+	}
+}
+
+func TestWrongKeyIsNotRetried(t *testing.T) {
+	d := esphometest.StartWith(t, esphometest.Options{Name: "kitchen", Key: testKey})
+	var l logs
+	disc := make(fakeDiscovery)
+	runHub(t, Config{Discover: disc.discover, Logger: slog.New(&l),
+		Key: func(esphome.Service) string { return "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=" }})
+	disc <- found(d)
+	deadline := time.Now().Add(3 * time.Second)
+	for l.count("Satellite left out: its configuration is wrong") == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the wrong key wasn't reported")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	disc <- found(d) // the same address again: left alone
+	time.Sleep(1500 * time.Millisecond)
+	if n := l.count("Satellite left out: its configuration is wrong"); n != 1 {
+		t.Errorf("%d tries with the wrong key, want 1", n)
+	}
+}
+
+func TestMovedToAnAddressWithoutKey(t *testing.T) {
+	// A satellite moves, and at its new address it wants a key the hub
+	// hasn't got: the link to the old address is let go, not retried.
+	d := esphometest.StartWith(t, esphometest.Options{Name: "kitchen"})
+	var l logs
+	disc := make(fakeDiscovery)
+	h := runHub(t, Config{Discover: disc.discover, Logger: slog.New(&l)})
+	disc <- found(d)
+	wantSubscribed(t, d)
+	moved := found(d)
+	moved.Address, moved.Addresses, moved.Encrypted = "127.0.0.1:1", nil, true
+	disc <- moved
+	wantSatellites(t, h, 0)
 }

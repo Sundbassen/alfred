@@ -97,6 +97,9 @@ func SatelliteKeys(path string) (func(esphome.Service) string, error) {
 	}
 	keys := make(map[string]string, len(raw))
 	for id, key := range raw {
+		if err := esphome.CheckKey(key); err != nil {
+			return nil, errors.WithMessagef(err, "satellite keys %s: %s", path, id)
+		}
 		keys[normalizeID(id)] = key
 	}
 	return func(s esphome.Service) string {

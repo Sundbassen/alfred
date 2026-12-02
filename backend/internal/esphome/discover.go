@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -27,8 +28,12 @@ type Service struct {
 	// empty.
 	MAC string
 	// Address is host:port to dial, from the device's announced IPv4
-	// address.
+	// address (a routable one before a link-local one).
 	Address string
+	// Addresses are host:port for every IPv4 address the device announced,
+	// Address among them; a device with several isn't moving when the order
+	// changes.
+	Addresses []string
 	// Encrypted reports the TXT record's api_encryption: the device
 	// expects an API encryption key.
 	Encrypted bool
@@ -71,7 +76,11 @@ func Browse(ctx context.Context, logger *slog.Logger, found func(Service)) {
 func browse(ctx context.Context, found func(Service)) error {
 	entries := make(chan *zeroconf.ServiceEntry)
 	errc := make(chan error, 1)
-	go func() { errc <- zeroconf.Browse(ctx, ServiceType, "local.", entries) }()
+	// IPv4 only: satellites are dialled over IPv4, and a host without IPv6
+	// would fail the browse altogether.
+	go func() {
+		errc <- zeroconf.Browse(ctx, ServiceType, "local.", entries, zeroconf.SelectIPTraffic(zeroconf.IPv4))
+	}()
 	for {
 		select {
 		case e, ok := <-entries:
@@ -97,13 +106,26 @@ func service(e *zeroconf.ServiceEntry) (Service, bool) {
 		return Service{}, false
 	}
 	txt := parseTXT(e.Text)
+	port := strconv.Itoa(e.Port)
+	var addrs []string
+	for _, a := range e.AddrIPv4 {
+		if a.To4() != nil && !a.IsUnspecified() {
+			addrs = append(addrs, net.JoinHostPort(a.String(), port))
+		}
+	}
 	return Service{
 		Name:         e.Instance,
 		FriendlyName: txt["friendly_name"],
 		MAC:          NormalizeMAC(txt["mac"]),
-		Address:      net.JoinHostPort(ip.String(), strconv.Itoa(e.Port)),
+		Address:      net.JoinHostPort(ip.String(), port),
+		Addresses:    addrs,
 		Encrypted:    txt["api_encryption"] != "",
 	}, true
+}
+
+// Has reports whether address is one of the device's announced addresses.
+func (s Service) Has(address string) bool {
+	return address == s.Address || slices.Contains(s.Addresses, address)
 }
 
 // pickIPv4 prefers a routable address over a link-local one.

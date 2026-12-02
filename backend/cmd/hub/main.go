@@ -20,6 +20,7 @@ import (
 	"github.com/sundbassen/alfred/cmd/internal/wiring"
 	"github.com/sundbassen/alfred/internal/app"
 	"github.com/sundbassen/alfred/internal/assistant"
+	"github.com/sundbassen/alfred/internal/esphome"
 	"github.com/sundbassen/alfred/internal/hub"
 	"github.com/sundbassen/alfred/internal/platform/logging"
 	"github.com/sundbassen/alfred/internal/store"
@@ -53,9 +54,13 @@ func run(vad string, verbose bool, logger *slog.Logger) error {
 	if len(cfg.Hub.Satellites) == 0 && !cfg.Hub.Discovery {
 		return errors.WithStack(errNoSatellites)
 	}
-	keys, err := wiring.SatelliteKeys(cfg.Hub.KeysFile)
-	if err != nil {
-		return err
+	// Keys for discovered satellites (configured ones carry their own).
+	var keys func(esphome.Service) string
+	if cfg.Hub.Discovery {
+		var err error
+		if keys, err = wiring.SatelliteKeys(cfg.Hub.KeysFile); err != nil {
+			return err
+		}
 	}
 
 	synth, err := espeak.New(espeak.Config{Logger: logger})

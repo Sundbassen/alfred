@@ -224,7 +224,7 @@ func satellitesFromEnv(value string) []esphome.Config {
 	var sats []esphome.Config
 	for _, item := range splitList(value) {
 		addr, key, _ := strings.Cut(item, "#")
-		sats = append(sats, esphome.Config{Address: addr, Key: key, ClientInfo: "Alfred hub"})
+		sats = append(sats, esphome.Config{Address: addr, Key: key})
 	}
 	return sats
 }

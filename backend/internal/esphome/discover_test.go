@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"reflect"
 	"testing"
 	"time"
 
@@ -33,21 +34,26 @@ func TestService(t *testing.T) {
 	}
 	got, ok := service(e)
 	want := Service{Name: "home-assistant-voice-0a1b2c", FriendlyName: "Kitchen", MAC: "aabbccddeeff",
-		Address: "192.168.1.20:6053", Encrypted: true}
-	if !ok || got != want {
+		Address: "192.168.1.20:6053", Addresses: []string{"169.254.3.4:6053", "192.168.1.20:6053"}, Encrypted: true}
+	if !ok || !reflect.DeepEqual(got, want) {
 		t.Errorf("service = %+v, %v; want %+v", got, ok, want)
 	}
 
-	// linux-voice-assistant: no friendly name or encryption in its TXT.
+	if !got.Has("169.254.3.4:6053") || got.Has("192.168.1.21:6053") {
+		t.Error("Has doesn't match the announced addresses")
+	}
+
+	// linux-voice-assistant: named lva-<mac>, no friendly name or
+	// encryption in its TXT.
 	e = &zeroconf.ServiceEntry{
-		ServiceRecord: zeroconf.ServiceRecord{Instance: "alfred-laptop"},
+		ServiceRecord: zeroconf.ServiceRecord{Instance: "lva-aabbccddeeff"},
 		Port:          6053,
 		Text:          []string{"version=2025.9.0", "mac=aa:bb:cc:dd:ee:ff", "platform=HOST"},
 		AddrIPv4:      []net.IP{net.ParseIP("192.168.1.30")},
 	}
 	got, ok = service(e)
-	want = Service{Name: "alfred-laptop", MAC: "aabbccddeeff", Address: "192.168.1.30:6053"}
-	if !ok || got != want {
+	want = Service{Name: "lva-aabbccddeeff", MAC: "aabbccddeeff", Address: "192.168.1.30:6053", Addresses: []string{"192.168.1.30:6053"}}
+	if !ok || !reflect.DeepEqual(got, want) {
 		t.Errorf("service = %+v, %v; want %+v", got, ok, want)
 	}
 
@@ -82,8 +88,9 @@ func TestBrowse(t *testing.T) {
 			if s.Name != "alfred-test-sat" {
 				continue
 			}
-			want := Service{Name: "alfred-test-sat", FriendlyName: "Test", MAC: "020000000099", Address: "192.0.2.10:16053"}
-			if s != want {
+			want := Service{Name: "alfred-test-sat", FriendlyName: "Test", MAC: "020000000099",
+				Address: "192.0.2.10:16053", Addresses: []string{"192.0.2.10:16053"}}
+			if !reflect.DeepEqual(s, want) {
 				t.Errorf("found %+v, want %+v", s, want)
 			}
 			return

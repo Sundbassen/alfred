@@ -26,8 +26,10 @@ type Device struct {
 	NotVoice bool
 	// NoMediaPlayer leaves the media player out of its entities.
 	NoMediaPlayer bool
-	// MuteZeroesVolume mutes like linux-voice-assistant: the volume goes to
-	// 0 and comes back on unmute (ESPHome keeps it).
+	// MuteZeroesVolume makes it linux-voice-assistant (by its device info),
+	// muting like it: the volume goes to 0 and comes back on unmute.
+	// Otherwise it's ESPHome, which keeps the volume when muted, but mutes
+	// itself at volume 0 and unmutes at any other.
 	MuteZeroesVolume bool
 
 	ln       net.Listener
@@ -83,6 +85,9 @@ func (d *Device) mediaCommand(c *esphome.Conn, m *esphomepb.MediaPlayerCommandRe
 	p := &d.player
 	if m.HasVolume {
 		p.Volume, d.previous = m.Volume, m.Volume
+		if !d.MuteZeroesVolume {
+			p.Muted = m.Volume < 0.001 // ESPHome's speaker media player
+		}
 	}
 	if m.HasMediaUrl {
 		p.URL, p.State = m.MediaUrl, esphomepb.MediaPlayerState_MEDIA_PLAYER_STATE_PLAYING
@@ -139,8 +144,10 @@ type Options struct {
 	NotVoice bool   // no voice assistant in its device info
 	// NoMediaPlayer leaves the media player out of its entities.
 	NoMediaPlayer bool
-	// MuteZeroesVolume mutes like linux-voice-assistant: the volume goes to
-	// 0 and comes back on unmute (ESPHome keeps it).
+	// MuteZeroesVolume makes it linux-voice-assistant (by its device info),
+	// muting like it: the volume goes to 0 and comes back on unmute.
+	// Otherwise it's ESPHome, which keeps the volume when muted, but mutes
+	// itself at volume 0 and unmutes at any other.
 	MuteZeroesVolume bool
 }
 
@@ -237,8 +244,12 @@ func (d *Device) handle(nc net.Conn) {
 			if d.NotVoice {
 				voice = 0
 			}
-			_ = c.Send(&esphomepb.DeviceInfoResponse{Name: d.Name, FriendlyName: d.Name, MacAddress: d.MAC,
-				EsphomeVersion: "fake", VoiceAssistantFeatureFlags: voice})
+			info := &esphomepb.DeviceInfoResponse{Name: d.Name, FriendlyName: d.Name, MacAddress: d.MAC,
+				EsphomeVersion: "fake", VoiceAssistantFeatureFlags: voice}
+			if d.MuteZeroesVolume {
+				info.Model, info.ProjectName = "Linux Voice Assistant", "Open Home Foundation.Linux Voice Assistant"
+			}
+			_ = c.Send(info)
 			select {
 			case d.conns <- c:
 			default: // nobody is watching Connected; don't stall the device

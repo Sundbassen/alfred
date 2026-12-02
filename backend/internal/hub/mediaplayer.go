@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"math"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,20 +23,23 @@ const (
 	commandWait = time.Second
 )
 
-// mediaPlayer is a satellite's media player entity (its speaker: volume,
-// mute, and later music), as the device reports it.
+// mediaPlayer is a satellite's media player entity (its speaker's volume),
+// as the device reports it.
 type mediaPlayer struct {
-	key     uint32
-	formats []*esphomepb.MediaPlayerSupportedFormat
-	state   esphomepb.MediaPlayerState
-	volume  float32 // 0–1
-	muted   bool
+	key    uint32
+	volume float32 // 0–1
+	muted  bool
 }
 
 // entities tracks what a satellite told the hub about its entities: its
 // media player (the first one it lists), once it has listed them and
 // reported the player's state.
 type entities struct {
+	// muteZeroesVolume: the device mutes by turning the volume to 0 and
+	// restores it on unmute (linux-voice-assistant). ESPHome keeps the
+	// volume when muted (it mutes itself at volume 0, though).
+	muteZeroesVolume bool
+
 	mu     sync.Mutex
 	player *mediaPlayer
 
@@ -46,8 +50,15 @@ type entities struct {
 	reported   chan struct{} // closed and replaced on each state report, under mu
 }
 
-func newEntities() *entities {
-	return &entities{listed: make(chan struct{}), stated: make(chan struct{}), reported: make(chan struct{})}
+func newEntities(info *esphomepb.DeviceInfoResponse) *entities {
+	return &entities{muteZeroesVolume: mutesByZeroingVolume(info),
+		listed: make(chan struct{}), stated: make(chan struct{}), reported: make(chan struct{})}
+}
+
+// mutesByZeroingVolume reports a device that mutes by turning its volume to
+// 0: linux-voice-assistant, by its device info.
+func mutesByZeroingVolume(info *esphomepb.DeviceInfoResponse) bool {
+	return info.GetModel() == "Linux Voice Assistant" || strings.HasSuffix(info.GetProjectName(), "Linux Voice Assistant")
 }
 
 // handle takes the entity messages the satellite sends, from the session's
@@ -57,7 +68,7 @@ func (e *entities) handle(msg any) {
 	case *esphomepb.ListEntitiesMediaPlayerResponse:
 		e.mu.Lock()
 		if e.player == nil {
-			e.player = &mediaPlayer{key: m.Key, formats: m.SupportedFormats}
+			e.player = &mediaPlayer{key: m.Key}
 		}
 		e.mu.Unlock()
 	case *esphomepb.ListEntitiesDoneResponse:
@@ -66,11 +77,10 @@ func (e *entities) handle(msg any) {
 		e.mu.Lock()
 		p := e.player
 		if p != nil && p.key == m.Key {
-			p.state, p.muted = m.State, m.Muted
-			// linux-voice-assistant mutes by turning the volume to 0 (and
-			// restores it on unmute): the volume is still the one before.
-			// ESPHome keeps the volume when muted.
-			if !m.Muted || m.Volume != 0 {
+			p.muted = m.Muted
+			// Muted at 0 on a device that mutes by zeroing the volume: the
+			// volume is still the one before, which unmuting restores.
+			if !e.muteZeroesVolume || !m.Muted || m.Volume != 0 {
 				p.volume = m.Volume
 			}
 			close(e.reported)

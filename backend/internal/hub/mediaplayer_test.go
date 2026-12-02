@@ -98,11 +98,6 @@ func TestVolumeDeviceDoesntReport(t *testing.T) {
 	// moment the hub takes it as done.
 	h := start(t)
 	wantVolume(t, h.hub, 0.5, false)
-	if err := h.hub.SetVolume(context.Background(), 0.5); err != nil { // as reported already: returns at once
-		t.Fatal(err)
-	}
-	h.wantCommand()
-	time.Sleep(100 * time.Millisecond) // its report for that one lands first
 	start := time.Now()
 	h.device.Mute() // from now on nothing it sends arrives
 	if err := h.hub.SetMute(context.Background(), true); err != nil {
@@ -276,4 +271,23 @@ func TestVolumeTargetLeaves(t *testing.T) {
 	if v := kitchen.Player().Volume; v != 0.2 {
 		t.Errorf("kitchen volume %v, want 0.2", v)
 	}
+}
+
+func TestVolumeZeroOnESPHome(t *testing.T) {
+	// ESPHome mutes itself at volume 0: "set the volume to 0", then
+	// louder, works from 0.
+	h := start(t)
+	ctx := context.Background()
+	if err := h.hub.SetVolume(ctx, 0.7); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.hub.SetVolume(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	wantVolume(t, h.hub, 0, true)
+	louder(t, h.hub, 0.1)
+	if p := h.device.Player(); math.Abs(float64(p.Volume)-0.1) > 1e-6 || p.Muted {
+		t.Errorf("louder from 0: device %+v, want 0.1 unmuted", p)
+	}
+	wantVolume(t, h.hub, 0.1, false)
 }

@@ -66,6 +66,10 @@ type addIntent struct {
 
 func (addIntent) IntentName() string { return "add" }
 
+type findIntent struct{}
+
+func (findIntent) IntentName() string { return "find" }
+
 type neverMind struct{}
 
 func (neverMind) IntentName() string { return "never_mind" }
@@ -85,6 +89,10 @@ func newAssistant() *app.Assistant {
 		})
 	assistant.Handle(r, assistant.Spec{Phrases: []string{"never mind"}},
 		func(context.Context, neverMind) (assistant.Response, error) { return assistant.Response{}, nil })
+	assistant.Handle(r, assistant.Spec{Phrases: []string{"find my keys"}},
+		func(context.Context, findIntent) (assistant.Response, error) {
+			return assistant.Response{}, errors.WithMessage(fault.ErrNotFound, "no keys")
+		})
 	return app.NewAssistant(r, match.New(r.Intents()))
 }
 
@@ -427,5 +435,25 @@ func TestAnnounceSatelliteDisconnects(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Chime still waiting after the satellite disconnected")
+	}
+}
+
+func TestRepliesToFailures(t *testing.T) {
+	// Only a transcript nothing understood is "didn't catch that"; a
+	// handler's own not-found is said as such.
+	for _, tc := range []struct{ text, want string }{
+		{"Sing me a song.", app.NoMatchText},
+		{"Find my keys.", assistant.SpokenText(fault.ErrNotFound)},
+	} {
+		h := start(t)
+		h.stt.set(tc.text)
+		h.command(500)
+		for _, e := range h.events() {
+			if e.EventType == esphomepb.VoiceAssistantEvent_VOICE_ASSISTANT_TTS_START {
+				if got := data(e, "text"); got != tc.want {
+					t.Errorf("%q: reply %q, want %q", tc.text, got, tc.want)
+				}
+			}
+		}
 	}
 }

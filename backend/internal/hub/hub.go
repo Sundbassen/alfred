@@ -250,7 +250,7 @@ func (h *Hub) serve(ctx context.Context, c *esphome.Conn, p pipeline, leave func
 	}
 	s := &session{
 		hub: h, conn: c, host: host, assistant: p.assistant, transcriber: p.transcriber, detector: detector,
-		logger: logger, entities: newEntities(), announced: make(chan bool, 1), done: make(chan struct{}),
+		logger: logger, entities: newEntities(c.Info), announced: make(chan bool, 1), done: make(chan struct{}),
 	}
 	// Connected before subscribing: once the satellite sees the
 	// subscription, announcements reach it.

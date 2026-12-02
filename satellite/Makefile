@@ -29,15 +29,16 @@ WAKE_DIR ?= $(DEPS_DIR)/openwakeword
 NAME ?= alfred-laptop
 PORT ?= 6053
 
-# The sound when the satellite hears the wake word: a file, or none for
-# silence. The default is linux-voice-assistant's short (0.4 s) chime rather
-# than its 0.9 s one.
+# The sound when the satellite hears the wake word: a file (absolute, or
+# relative to satellite/), or none for silence. The default is
+# linux-voice-assistant's short (0.4 s) chime rather than its 0.9 s one.
 WAKE_SOUND ?= $(LVA_DIR)/sounds/wake_word_triggered_old.wav
 SILENCE := $(DEPS_DIR)/silence.wav
 WAKE_SOUND_FILE = $(if $(filter none,$(WAKE_SOUND)),$(SILENCE),$(WAKE_SOUND))
-# 1: stream the command while the wake sound plays, so words said straight
-# after "hey alfred" reach the hub. 0: wait for the sound to finish first
-# (linux-voice-assistant's default), losing what is said meanwhile.
+# Stream the command while the wake sound plays, so words said straight
+# after "hey alfred" reach the hub. 0: wait until the sound has played out
+# (linux-voice-assistant's default), at least about 0.9 s even with a short
+# sound or none, losing what is said meanwhile.
 LISTEN_DURING_CHIME ?= 1
 
 laptop-install:
@@ -74,7 +75,7 @@ $(SILENCE):
 # plaintext in this version) and announces itself over mDNS. DEBUG=1 for its
 # debug log. Without the ONNX model on this machine (a Pi, with WAKE_DIR set
 # to a model exported on the laptop), it runs with what is in WAKE_DIR.
-laptop: $(if $(wildcard $(WAKE_MODEL_ONNX)),laptop-model) $(if $(filter none,$(WAKE_SOUND)),$(SILENCE))
+laptop: $(if $(wildcard $(WAKE_MODEL_ONNX)),laptop-model) $(filter $(SILENCE),$(WAKE_SOUND_FILE))
 	@if [ ! -x "$(LVA_DIR)/.venv/bin/linux-voice-assistant" ]; then \
 		echo "Run make laptop-install first."; exit 1; \
 	fi
@@ -91,6 +92,6 @@ laptop: $(if $(wildcard $(WAKE_MODEL_ONNX)),laptop-model) $(if $(filter none,$(W
 		--wake-model hey_alfred \
 		--preferences-file $(DEPS_DIR)/preferences.json \
 		--download-dir $(DEPS_DIR)/downloads \
-		--wakeup-sound $(WAKE_SOUND_FILE) \
-		$(if $(filter 1,$(LISTEN_DURING_CHIME)),--listen-during-wake-sound) \
+		--wakeup-sound "$(WAKE_SOUND_FILE)" \
+		$(if $(filter 0,$(LISTEN_DURING_CHIME)),,--listen-during-wake-sound) \
 		$(if $(DEBUG),--debug)

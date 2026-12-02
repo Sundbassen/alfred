@@ -40,10 +40,12 @@ default network interface (its log: `Server started (host=…)`), not on
 chime and streams the command at the same time, so you can say "hey alfred,
 what time is it" in one go.
 
-- `WAKE_SOUND=<file>` plays another sound, and `WAKE_SOUND=none` plays nothing.
-- `LISTEN_DURING_CHIME=0` waits for the sound to finish before streaming
-  (linux-voice-assistant's default). Anything said meanwhile is lost, so you
-  have to pause after the wake word.
+- `WAKE_SOUND=<file>` plays another sound (an absolute path, or one relative
+  to `satellite/`), and `WAKE_SOUND=none` plays nothing.
+- `LISTEN_DURING_CHIME=0` waits until the sound has played out before
+  streaming (linux-voice-assistant's default): at least about 0.9 s, even with
+  a short sound or `none`. Anything said meanwhile is lost, so you have to
+  pause after the wake word.
 
 Not verified yet: the mic hears the chime too, and whether that ever upsets
 the hub's speech recognition.

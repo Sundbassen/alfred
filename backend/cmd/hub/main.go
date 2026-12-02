@@ -3,7 +3,7 @@
 // they hear with the same skills and recognizers as cmd/alfred, and serves
 // the spoken replies for them to play. It has no microphone of its own.
 //
-//	ALFRED_SATELLITES=127.0.0.1:6053 make hub-run
+//	ALFRED_SATELLITES=<satellite-ip>:6053 make hub-run
 package main
 
 import (
@@ -42,7 +42,7 @@ func main() {
 }
 
 // errNoSatellites is a usage error: exit code 2.
-var errNoSatellites = errors.Base("no satellites: set ALFRED_SATELLITES, e.g. 127.0.0.1:6053 (see satellite/README.md)")
+var errNoSatellites = errors.Base("no satellites: set ALFRED_SATELLITES, e.g. 192.168.1.20:6053 (see satellite/README.md)")
 
 func run(vad string, verbose bool, logger *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

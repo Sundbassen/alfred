@@ -2,11 +2,13 @@ package hub
 
 import (
 	"context"
+	"math"
 	"testing"
 	"time"
 
 	"gitlab.com/tozd/go/errors"
 
+	"github.com/sundbassen/alfred/internal/assistant"
 	"github.com/sundbassen/alfred/internal/esphome"
 	"github.com/sundbassen/alfred/internal/esphome/esphomepb"
 	"github.com/sundbassen/alfred/internal/esphome/esphometest"
@@ -96,8 +98,11 @@ func TestVolumeDeviceDoesntReport(t *testing.T) {
 	// moment the hub takes it as done.
 	h := start(t)
 	wantVolume(t, h.hub, 0.5, false)
-	go func() { _ = h.hub.SetVolume(context.Background(), 0.5) }() // done already: returns at once
+	if err := h.hub.SetVolume(context.Background(), 0.5); err != nil { // as reported already: returns at once
+		t.Fatal(err)
+	}
 	h.wantCommand()
+	time.Sleep(100 * time.Millisecond) // its report for that one lands first
 	start := time.Now()
 	h.device.Mute() // from now on nothing it sends arrives
 	if err := h.hub.SetMute(context.Background(), true); err != nil {
@@ -114,8 +119,10 @@ func TestVolumeWithoutMediaPlayer(t *testing.T) {
 	h := runHub(t, Config{Satellites: []esphome.Config{{Address: d.Addr()}}})
 	wantSubscribed(t, d)
 	start := time.Now()
-	if _, _, err := h.Volume(context.Background()); !errors.Is(err, fault.ErrNotFound) {
-		t.Errorf("Volume: %v, want ErrNotFound", err)
+	_, _, err := h.Volume(context.Background())
+	var spoken *assistant.SpokenError
+	if !errors.Is(err, fault.ErrNotFound) || !errors.As(err, &spoken) {
+		t.Errorf("Volume: %v, want a spoken ErrNotFound", err)
 	}
 	if time.Since(start) > 2*time.Second {
 		t.Error("Volume waited for a media player the satellite said it hasn't got")
@@ -162,5 +169,111 @@ func TestVolumeGoesToTheSatelliteThatHeard(t *testing.T) {
 	}
 	if v := kitchen.Player().Volume; v != 0.5 {
 		t.Errorf("kitchen volume %v, want it unchanged (0.5)", v)
+	}
+}
+
+// louder does what the volume skill does for "louder" (or quieter, with a
+// negative step): set the level a step from the current one, and unmute.
+func louder(t *testing.T, h *Hub, step float64) {
+	t.Helper()
+	ctx := context.Background()
+	level, muted, err := h.Volume(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.SetVolume(ctx, level+step); err != nil {
+		t.Fatal(err)
+	}
+	if muted {
+		if err := h.SetMute(ctx, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestVolumeWhileMutedOnLinuxVoiceAssistant(t *testing.T) {
+	// linux-voice-assistant reports "muted, volume 0": the hub keeps the
+	// volume from before, so louder and quieter while muted work from it.
+	d := esphometest.StartWith(t, esphometest.Options{Name: "laptop", MuteZeroesVolume: true})
+	h := runHub(t, Config{Satellites: []esphome.Config{{Address: d.Addr()}}})
+	wantSubscribed(t, d)
+	ctx := context.Background()
+	if err := h.SetVolume(ctx, 0.8); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.SetMute(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if p := d.Player(); p.Volume != 0 || !p.Muted {
+		t.Fatalf("device %+v, want muted at 0 (like linux-voice-assistant)", p)
+	}
+	wantVolume(t, h, 0.8, true)
+
+	louder(t, h, 0.1)
+	if p := d.Player(); math.Abs(float64(p.Volume)-0.9) > 1e-6 || p.Muted {
+		t.Errorf("louder while muted: device %+v, want 0.9 unmuted", p)
+	}
+
+	if err := h.SetMute(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	louder(t, h, -0.1)
+	if p := d.Player(); math.Abs(float64(p.Volume)-0.8) > 1e-6 || p.Muted {
+		t.Errorf("quieter while muted: device %+v, want 0.8 unmuted", p)
+	}
+}
+
+func TestVolumeCommandSatelliteDisconnects(t *testing.T) {
+	h := start(t)
+	wantVolume(t, h.hub, 0.5, false)
+	h.device.Mute() // its reports are lost, so the command waits
+	done := make(chan error, 1)
+	go func() { done <- h.hub.SetMute(context.Background(), true) }()
+	h.wantCommand()
+	h.device.Drop()
+	select {
+	case err := <-done:
+		if !errors.Is(err, fault.ErrServiceUnavailable) {
+			t.Errorf("SetMute: %v, want ErrServiceUnavailable", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("SetMute didn't return when the satellite disconnected")
+	}
+}
+
+func TestVolumeCommandCancelled(t *testing.T) {
+	h := start(t)
+	wantVolume(t, h.hub, 0.5, false)
+	h.device.Mute()
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if err := h.hub.SetMute(ctx, true); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("SetMute: %v, want its context's deadline", err)
+	}
+}
+
+func TestVolumeTargetLeaves(t *testing.T) {
+	// The satellite that heard the latest command disconnects: the volume
+	// goes to the one still connected.
+	kitchen := esphometest.StartWith(t, esphometest.Options{Name: "kitchen", MAC: "02:00:00:00:00:0a"})
+	bedroom := esphometest.StartWith(t, esphometest.Options{Name: "bedroom", MAC: "02:00:00:00:00:0b"})
+	h := runHub(t, Config{Satellites: []esphome.Config{{Address: kitchen.Addr()}, {Address: bedroom.Addr()}}})
+	wantSubscribed(t, kitchen)
+	wantSubscribed(t, bedroom)
+	if err := bedroom.Send(&esphomepb.VoiceAssistantRequest{Start: true, WakeWordPhrase: "hey alfred"}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, ok := (<-bedroom.Received()).(*esphomepb.VoiceAssistantResponse); ok {
+			break
+		}
+	}
+	bedroom.Drop() // the hub reconnects after a second; act before that
+	wantSatellites(t, h, 1)
+	if err := h.SetVolume(context.Background(), 0.2); err != nil {
+		t.Fatal(err)
+	}
+	if v := kitchen.Player().Volume; v != 0.2 {
+		t.Errorf("kitchen volume %v, want 0.2", v)
 	}
 }

@@ -95,6 +95,9 @@ satellite gets a new address, the hub moves over to it.
 - The other settings (database, local model, Spotify, weather) are the same as
   for `alfred`.
 
+**Volume:** "volume up", "mute" and the rest change the satellite's own speaker
+(its media player): the satellite that heard the command.
+
 **For now:** timers ring on every connected satellite, and follow-up
 questions, "repeat that" and the list just used are shared by all satellites.
 Per-satellite sessions are planned in

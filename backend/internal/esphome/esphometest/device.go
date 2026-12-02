@@ -26,6 +26,9 @@ type Device struct {
 	NotVoice bool
 	// NoMediaPlayer leaves the media player out of its entities.
 	NoMediaPlayer bool
+	// MuteZeroesVolume mutes like linux-voice-assistant: the volume goes to
+	// 0 and comes back on unmute (ESPHome keeps it).
+	MuteZeroesVolume bool
 
 	ln       net.Listener
 	mu       sync.Mutex
@@ -33,7 +36,8 @@ type Device struct {
 	conns    chan *esphome.Conn
 	current  *esphome.Conn
 	muted    atomic.Bool
-	player   Player // the media player's state, under mu
+	player   Player  // the media player's state, under mu
+	previous float32 // the volume before a MuteZeroesVolume mute, under mu
 }
 
 // MediaPlayerKey is the key of a device's media player entity.
@@ -78,7 +82,7 @@ func (d *Device) mediaCommand(c *esphome.Conn, m *esphomepb.MediaPlayerCommandRe
 	d.mu.Lock()
 	p := &d.player
 	if m.HasVolume {
-		p.Volume = m.Volume
+		p.Volume, d.previous = m.Volume, m.Volume
 	}
 	if m.HasMediaUrl {
 		p.URL, p.State = m.MediaUrl, esphomepb.MediaPlayerState_MEDIA_PLAYER_STATE_PLAYING
@@ -86,8 +90,14 @@ func (d *Device) mediaCommand(c *esphome.Conn, m *esphomepb.MediaPlayerCommandRe
 	if m.HasCommand {
 		switch m.Command {
 		case esphomepb.MediaPlayerCommand_MEDIA_PLAYER_COMMAND_MUTE:
+			if d.MuteZeroesVolume && !p.Muted {
+				d.previous, p.Volume = p.Volume, 0
+			}
 			p.Muted = true
 		case esphomepb.MediaPlayerCommand_MEDIA_PLAYER_COMMAND_UNMUTE:
+			if d.MuteZeroesVolume && p.Muted {
+				p.Volume = d.previous
+			}
 			p.Muted = false
 		case esphomepb.MediaPlayerCommand_MEDIA_PLAYER_COMMAND_STOP:
 			p.State = esphomepb.MediaPlayerState_MEDIA_PLAYER_STATE_IDLE
@@ -129,6 +139,9 @@ type Options struct {
 	NotVoice bool   // no voice assistant in its device info
 	// NoMediaPlayer leaves the media player out of its entities.
 	NoMediaPlayer bool
+	// MuteZeroesVolume mutes like linux-voice-assistant: the volume goes to
+	// 0 and comes back on unmute (ESPHome keeps it).
+	MuteZeroesVolume bool
 }
 
 // Start listens on a free local port. The device is closed when the test
@@ -149,7 +162,8 @@ func StartWith(t testing.TB, opts Options) *Device {
 		opts.MAC = DefaultMAC
 	}
 	d := &Device{Name: opts.Name, Key: opts.Key, MAC: opts.MAC, NotVoice: opts.NotVoice, NoMediaPlayer: opts.NoMediaPlayer,
-		ln: ln, received: make(chan proto.Message, 256), conns: make(chan *esphome.Conn, 4),
+		MuteZeroesVolume: opts.MuteZeroesVolume,
+		ln:               ln, received: make(chan proto.Message, 256), conns: make(chan *esphome.Conn, 4),
 		player: Player{State: esphomepb.MediaPlayerState_MEDIA_PLAYER_STATE_IDLE, Volume: 0.5}}
 	go d.serve()
 	t.Cleanup(func() { ln.Close() })

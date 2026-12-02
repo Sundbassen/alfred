@@ -11,6 +11,7 @@ import (
 
 	"github.com/sundbassen/alfred/internal/app"
 	"github.com/sundbassen/alfred/internal/assistant"
+	"github.com/sundbassen/alfred/internal/assistant/match"
 	"github.com/sundbassen/alfred/internal/esphome"
 	"github.com/sundbassen/alfred/internal/esphome/esphomepb"
 	"github.com/sundbassen/alfred/internal/platform/fault"
@@ -204,8 +205,9 @@ func (s *session) pipeline(ctx context.Context, r *run, conversationID string) {
 		return
 	}
 	answer, listen := "", false
+	var noMatch *match.NoMatchError
 	switch {
-	case errors.Is(err, fault.ErrNotFound):
+	case errors.As(err, &noMatch):
 		answer = app.NoMatchText
 	case err != nil:
 		s.logger.Error("Command failed", slog.String("error", err.Error()))

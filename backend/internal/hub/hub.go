@@ -2,7 +2,7 @@
 // satellite over ESPHome's native API (internal/esphome), runs the voice
 // pipeline for what they hear (endpointing, speech-to-text, the assistant,
 // text-to-speech), and serves the replies' audio for them to play. It also
-// announces on them (ringing timers).
+// announces on them (ringing timers) and controls their speakers (volume).
 package hub
 
 import (
@@ -60,7 +60,8 @@ type Hub struct {
 }
 
 // New starts listening for media requests (Run serves them). Announce on
-// the returned hub (it implements clock.Announcer) once Run is running.
+// the returned hub (it implements clock.Announcer), and change the volume
+// with it (volume.Mixer), once Run is running.
 func New(cfg Config) (*Hub, error) {
 	if cfg.MediaAddr == "" {
 		cfg.MediaAddr = ":7301"

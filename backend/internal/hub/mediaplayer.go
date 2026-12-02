@@ -8,6 +8,7 @@ import (
 
 	"gitlab.com/tozd/go/errors"
 
+	"github.com/sundbassen/alfred/internal/assistant"
 	"github.com/sundbassen/alfred/internal/esphome/esphomepb"
 	"github.com/sundbassen/alfred/internal/platform/fault"
 )
@@ -65,7 +66,13 @@ func (e *entities) handle(msg any) {
 		e.mu.Lock()
 		p := e.player
 		if p != nil && p.key == m.Key {
-			p.state, p.volume, p.muted = m.State, m.Volume, m.Muted
+			p.state, p.muted = m.State, m.Muted
+			// linux-voice-assistant mutes by turning the volume to 0 (and
+			// restores it on unmute): the volume is still the one before.
+			// ESPHome keeps the volume when muted.
+			if !m.Muted || m.Volume != 0 {
+				p.volume = m.Volume
+			}
 			close(e.reported)
 			e.reported = make(chan struct{})
 		}
@@ -76,10 +83,11 @@ func (e *entities) handle(msg any) {
 	}
 }
 
-// mediaPlayer returns a copy of the satellite's media player once its
-// state is known, waiting for that at most playerWait after connecting.
-// It's fault.ErrNotFound for a satellite without one.
-func (s *session) mediaPlayer(ctx context.Context) (mediaPlayer, error) {
+// player returns a copy of the satellite's media player once its state is
+// known, waiting for that at most playerWait per call (a newly connected
+// satellite lists and reports it within moments). A satellite without one
+// is an assistant.SpokenError (fault.ErrNotFound).
+func (s *session) player(ctx context.Context) (mediaPlayer, error) {
 	wait := time.NewTimer(playerWait)
 	defer wait.Stop()
 	for _, ready := range []chan struct{}{s.entities.listed, s.entities.stated} {
@@ -96,7 +104,10 @@ func (s *session) mediaPlayer(ctx context.Context) (mediaPlayer, error) {
 		p := s.entities.player
 		s.entities.mu.Unlock()
 		if p == nil {
-			return mediaPlayer{}, errors.WithMessage(fault.ErrNotFound, "the satellite has no media player")
+			return mediaPlayer{}, &assistant.SpokenError{
+				Text: "Sorry, this speaker has no volume I can change.",
+				Err:  errors.WithMessage(fault.ErrNotFound, "the satellite has no media player"),
+			}
 		}
 	}
 	s.entities.mu.Lock()
@@ -108,16 +119,21 @@ func (s *session) mediaPlayer(ctx context.Context) (mediaPlayer, error) {
 // the state it asked for (done reports whether a state shows it), at most
 // commandWait. Reports come in order, so once command returns, no older
 // one overwrites the change, and a request right after (louder, then
-// "what's the volume") sees it. A device that doesn't report it in time
-// is taken to have done it: apply applies the change to the hub's copy.
+// "what's the volume") sees it. A device that reports nothing in time is
+// taken to have done it: apply applies the change to the hub's copy. One
+// that reported something else (e.g. its dial turned meanwhile) is
+// believed.
 func (s *session) command(ctx context.Context, req *esphomepb.MediaPlayerCommandRequest,
 	done func(mediaPlayer) bool, apply func(*mediaPlayer),
 ) error {
-	p, err := s.mediaPlayer(ctx)
+	p, err := s.player(ctx)
 	if err != nil {
 		return err
 	}
 	req.Key = p.key
+	s.entities.mu.Lock()
+	sent := s.entities.reported // closed once any report arrives after the command
+	s.entities.mu.Unlock()
 	if err := s.conn.Send(req); err != nil {
 		return err
 	}
@@ -133,10 +149,15 @@ func (s *session) command(ctx context.Context, req *esphomepb.MediaPlayerCommand
 		select {
 		case <-reported:
 		case <-wait.C:
-			s.logger.Debug("The satellite didn't report the media player command's result")
-			s.entities.mu.Lock()
-			apply(s.entities.player)
-			s.entities.mu.Unlock()
+			select {
+			case <-sent:
+				s.logger.Debug("The satellite reported another state than the media player command asked for")
+			default:
+				s.logger.Debug("The satellite didn't report the media player command's result")
+				s.entities.mu.Lock()
+				apply(s.entities.player)
+				s.entities.mu.Unlock()
+			}
 			return nil
 		case <-s.done:
 			return errors.WithMessage(fault.ErrServiceUnavailable, "the satellite disconnected")
@@ -155,7 +176,7 @@ func (h *Hub) Volume(ctx context.Context) (level float64, muted bool, err error)
 	if err != nil {
 		return 0, false, err
 	}
-	p, err := s.mediaPlayer(ctx)
+	p, err := s.player(ctx)
 	if err != nil {
 		return 0, false, err
 	}

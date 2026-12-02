@@ -1,6 +1,6 @@
 // Package volume is the volume skill: louder, quieter, a level, mute. It
 // defines the Mixer interface it needs; volumeservice implements it for
-// the speaker's audio output.
+// this machine's audio output, and the hub (internal/hub) for satellites.
 package volume
 
 import (

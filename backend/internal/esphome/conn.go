@@ -304,13 +304,14 @@ func (c *Conn) keepAlive(every time.Duration) {
 // with backoff (1 s, doubling to 30 s) when the device is unreachable or
 // fn returns, until ctx ends. When ctx ends, Keep closes the connection, so
 // an fn blocked in Recv returns. fn should return when the connection
-// fails. A configuration error (a malformed key, or a key for a plaintext
-// device) isn't retried: Keep logs it and returns.
+// fails. A configuration error (a malformed key, a key for a plaintext
+// device, or a wrong or missing key) isn't retried, since retrying won't fix
+// it: Keep logs it and returns.
 func Keep(ctx context.Context, cfg Config, logger *slog.Logger, fn func(ctx context.Context, c *Conn) error) {
 	backoff := time.Second
 	for ctx.Err() == nil {
 		c, err := Dial(ctx, cfg)
-		if errors.Is(err, fault.ErrInvalidValue) {
+		if errors.Is(err, fault.ErrInvalidValue) || errors.Is(err, fault.ErrUnauthorized) {
 			logger.Error("Satellite left out: its configuration is wrong", slog.String("address", cfg.Address), slog.String("error", err.Error()))
 			return
 		}

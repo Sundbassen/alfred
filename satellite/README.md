@@ -31,7 +31,8 @@ make laptop DEBUG=1   # with its debug log
 ```
 
 The satellite listens on port 6053 (`PORT=…` to change it) and announces itself
-over mDNS as `alfred-laptop` (`NAME=…`). This version talks plaintext; the ESP32
+over mDNS as `lva-<mac>`, with `alfred-laptop` as its friendly name (`NAME=…`),
+which the hub finds by itself. This version talks plaintext; the ESP32
 speakers will use ESPHome's encryption. It listens only on the address of the
 default network interface (its log: `Server started (host=…)`), not on
 127.0.0.1, so the hub connects to that address.
@@ -52,17 +53,37 @@ the hub's speech recognition.
 
 ## The hub
 
-The hub (`backend/cmd/hub`) connects to the satellites, answers what they hear
-with Alfred's skills, and serves the spoken replies for them to play. In a
-second terminal:
+The hub (`backend/cmd/hub`) finds the satellites on the local network (mDNS),
+answers what they hear with Alfred's skills, and serves the spoken replies for
+them to play. In a second terminal:
 
 ```sh
 cd backend
-ALFRED_SATELLITES=<satellite-ip>:6053 make hub-run   # V=1 for debug logs
+make hub-run   # V=1 for debug logs
 ```
 
-- `ALFRED_SATELLITES`: comma-separated `host:port`, or `host:port#key` for a
-  device with an API encryption key (ESPHome speakers).
+It logs `Found satellite name=… address=…` for each one, and connects to every
+ESPHome device that has a voice assistant. Other ESPHome devices on the network
+(smart plugs and the like) are connected to once and then left alone. When a
+satellite gets a new address, the hub moves over to it.
+
+- `ALFRED_SATELLITE_KEYS`: the API encryption keys of discovered satellites
+  (default `~/.config/alfred/satellites.json`, which must be mode 0600). It's a
+  JSON object of keys (base64, as in the device's ESPHome configuration) by
+  device name (as the hub logs it) or MAC address:
+
+  ```json
+  {"home-assistant-voice-0a1b2c": "px7tsbK3C7bp…"}
+  ```
+
+  An encrypted satellite without a key is left out, with a warning.
+- `ALFRED_SATELLITE_NAMES`: limit discovery to these devices, comma-separated
+  names (as the hub logs them) or friendly names where the device announces one
+  (ESPHome does, linux-voice-assistant doesn't).
+- `ALFRED_SATELLITE_DISCOVERY=off`: no discovery; only `ALFRED_SATELLITES`.
+- `ALFRED_SATELLITES`: satellites to connect to by address as well,
+  comma-separated `host:port`, or `host:port#key` for a device with an API
+  encryption key. A satellite both configured and discovered is connected once.
 - `ALFRED_HUB_MEDIA_ADDR`: where satellites fetch replies from (default
   `:7301`). The hub gives each satellite URLs with the address it reached the
   satellite from, so satellites must be able to reach this port.
@@ -71,7 +92,8 @@ ALFRED_SATELLITES=<satellite-ip>:6053 make hub-run   # V=1 for debug logs
 
 **For now:** timers ring on every connected satellite, and follow-up
 questions, "repeat that" and the list just used are shared by all satellites.
-Per-satellite sessions come with the full hub.
+Per-satellite sessions are planned in
+[#64](https://github.com/Sundbassen/alfred/issues/64).
 
 **Wake word sensitivity:** `linux/hey_alfred.json` sets `probability_cutoff` to
 0.03, the threshold Alfred's own detector uses for this model

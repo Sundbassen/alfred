@@ -25,6 +25,13 @@ import (
 type Config struct {
 	// Satellites are the devices to connect to.
 	Satellites []esphome.Config
+	// Discover, if set, finds satellites on the network until ctx ends
+	// (esphome.Browse, through wiring's filter). The hub connects to each
+	// device it reports, and again when the device's address changes.
+	Discover func(ctx context.Context, found func(esphome.Service))
+	// Key returns a discovered device's API encryption key, "" for none.
+	// An encrypted device without one is left out. nil: no keys.
+	Key func(esphome.Service) string
 	// MediaAddr is where the hub serves reply audio (default ":7301"). It
 	// must listen on the address satellites reach the hub at: reply URLs
 	// use the hub's address on each satellite connection with this port.
@@ -46,6 +53,7 @@ type Hub struct {
 
 	mu       sync.Mutex
 	sessions map[*session]struct{}
+	macs     map[string]bool // MAC addresses of the connected satellites
 }
 
 // New starts listening for media requests (Run serves them). Announce on
@@ -61,30 +69,64 @@ func New(cfg Config) (*Hub, error) {
 	if err != nil {
 		return nil, err
 	}
-	h := &Hub{cfg: cfg, media: m, logger: cfg.Logger, sessions: make(map[*session]struct{})}
+	h := &Hub{cfg: cfg, media: m, logger: cfg.Logger, sessions: make(map[*session]struct{}), macs: make(map[string]bool)}
 	h.chime = m.put(sound.Chime(), true)
 	return h, nil
 }
 
-// Run connects to every satellite (reconnecting as needed) and runs their
-// pipelines with assistant answering and transcriber (shared; the hub
-// transcribes one command at a time) until ctx ends.
+// pipeline is what answers the satellites: shared by all of them.
+type pipeline struct {
+	assistant   *app.Assistant
+	transcriber voice.Transcriber
+}
+
+// link is one satellite kept connected by esphome.Keep.
+type link struct {
+	address string
+	stop    context.CancelFunc
+	done    chan struct{}
+}
+
+// Run connects to every satellite, the configured ones and those Discover
+// finds (reconnecting as needed), and runs their pipelines with assistant
+// answering and transcriber (shared; the hub transcribes one command at a
+// time) until ctx ends.
 func (h *Hub) Run(ctx context.Context, assistant *app.Assistant, transcriber voice.Transcriber) error {
-	transcriber = &lockedTranscriber{t: transcriber}
+	p := pipeline{assistant: assistant, transcriber: &lockedTranscriber{t: transcriber}}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	errc := make(chan error, 1)
 	go func() { errc <- h.media.serve() }()
 
 	var wg sync.WaitGroup
-	for _, sat := range h.cfg.Satellites {
+	keep := func(cfg esphome.Config) *link {
+		ctx, stop := context.WithCancel(ctx)
+		l := &link{address: cfg.Address, stop: stop, done: make(chan struct{})}
 		wg.Go(func() {
-			esphome.Keep(ctx, sat, h.logger, func(ctx context.Context, c *esphome.Conn) error {
-				return h.serve(ctx, c, assistant, transcriber)
+			defer close(l.done)
+			esphome.Keep(ctx, cfg, h.logger, func(ctx context.Context, c *esphome.Conn) error {
+				return h.serve(ctx, c, p, stop)
 			})
 		})
+		return l
 	}
-	h.logger.Info("Hub running", slog.Int("satellites", len(h.cfg.Satellites)), slog.String("media", h.media.ln.Addr().String()))
+	for _, sat := range h.cfg.Satellites {
+		keep(sat)
+	}
+	if h.cfg.Discover != nil {
+		found := make(chan esphome.Service)
+		wg.Go(func() {
+			h.cfg.Discover(ctx, func(s esphome.Service) {
+				select {
+				case found <- s:
+				case <-ctx.Done():
+				}
+			})
+		})
+		wg.Go(func() { h.discovered(ctx, found, keep) })
+	}
+	h.logger.Info("Hub running", slog.Int("satellites", len(h.cfg.Satellites)),
+		slog.Bool("discovery", h.cfg.Discover != nil), slog.String("media", h.media.ln.Addr().String()))
 
 	var err error
 	select {
@@ -97,8 +139,76 @@ func (h *Hub) Run(ctx context.Context, assistant *app.Assistant, transcriber voi
 	return err
 }
 
-// serve runs one satellite connection until it fails.
-func (h *Hub) serve(ctx context.Context, c *esphome.Conn, assistant *app.Assistant, transcriber voice.Transcriber) error {
+// discovered connects to each device Discover finds: when it's first seen,
+// and again at its new address when that changes. A device left alone
+// (not a voice satellite, already connected, a configuration error) stays
+// alone until its address changes.
+func (h *Hub) discovered(ctx context.Context, found <-chan esphome.Service, keep func(esphome.Config) *link) {
+	links := make(map[string]*link)    // by MAC, or name without one
+	skipped := make(map[string]string) // devices without a key: id → address
+	for {
+		var s esphome.Service
+		select {
+		case <-ctx.Done():
+			return
+		case s = <-found:
+		}
+		id := s.MAC
+		if id == "" {
+			id = s.Name
+		}
+		l := links[id]
+		if l != nil && l.address == s.Address {
+			continue
+		}
+		var key string
+		if h.cfg.Key != nil {
+			key = h.cfg.Key(s)
+		}
+		if s.Encrypted && key == "" {
+			if skipped[id] != s.Address {
+				skipped[id] = s.Address
+				h.logger.Warn("Satellite left out: it uses an API encryption key, and none is configured for it",
+					slog.String("name", s.Name), slog.String("address", s.Address))
+			}
+			continue
+		}
+		delete(skipped, id)
+		if l != nil {
+			// Moved: let the old connection go (and its MAC) first.
+			l.stop()
+			select {
+			case <-l.done:
+			case <-ctx.Done():
+				return
+			}
+		}
+		h.logger.Info("Found satellite", slog.String("name", s.Name), slog.String("address", s.Address))
+		links[id] = keep(esphome.Config{Address: s.Address, Key: key, ClientInfo: clientInfo})
+	}
+}
+
+// clientInfo is how the hub introduces itself to satellites.
+const clientInfo = "Alfred hub"
+
+// serve runs one satellite connection until it fails. A device that isn't
+// a voice satellite, or one already connected at another address, is left
+// alone: serve calls leave, which ends its esphome.Keep.
+func (h *Hub) serve(ctx context.Context, c *esphome.Conn, p pipeline, leave func()) error {
+	logger := h.logger.With(slog.String("satellite", c.Name))
+	if c.Info.GetVoiceAssistantFeatureFlags() == 0 {
+		logger.Info("Not a voice satellite (no voice assistant), leaving it alone")
+		leave()
+		return nil
+	}
+	mac := esphome.NormalizeMAC(c.Info.GetMacAddress())
+	if !h.claim(mac) {
+		logger.Info("Already connected to this satellite at another address, leaving this one")
+		leave()
+		return nil
+	}
+	defer h.release(mac)
+
 	detector, err := h.cfg.NewSilenceDetector()
 	if err != nil {
 		return err
@@ -108,8 +218,8 @@ func (h *Hub) serve(ctx context.Context, c *esphome.Conn, assistant *app.Assista
 		host = addr.IP.String()
 	}
 	s := &session{
-		hub: h, conn: c, host: host, assistant: assistant, transcriber: transcriber, detector: detector,
-		logger: h.logger.With(slog.String("satellite", c.Name)), announced: make(chan bool, 1), done: make(chan struct{}),
+		hub: h, conn: c, host: host, assistant: p.assistant, transcriber: p.transcriber, detector: detector,
+		logger: logger, announced: make(chan bool, 1), done: make(chan struct{}),
 	}
 	// Connected before subscribing: once the satellite sees the
 	// subscription, announcements reach it.
@@ -130,6 +240,30 @@ func (h *Hub) serve(ctx context.Context, c *esphome.Conn, assistant *app.Assista
 		return err
 	}
 	return s.loop(ctx)
+}
+
+// claim marks a satellite's MAC address connected; false if it already
+// is. An unknown (empty) MAC is never a duplicate.
+func (h *Hub) claim(mac string) bool {
+	if mac == "" {
+		return true
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.macs[mac] {
+		return false
+	}
+	h.macs[mac] = true
+	return true
+}
+
+func (h *Hub) release(mac string) {
+	if mac == "" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.macs, mac)
 }
 
 func (h *Hub) connected() []*session {

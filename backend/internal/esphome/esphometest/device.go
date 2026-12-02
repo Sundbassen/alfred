@@ -19,6 +19,10 @@ import (
 type Device struct {
 	Name string
 	Key  string // empty: plaintext
+	MAC  string
+	// NotVoice leaves the voice assistant out of its device info, like a
+	// smart plug.
+	NotVoice bool
 
 	ln       net.Listener
 	mu       sync.Mutex
@@ -45,15 +49,36 @@ func (m mutable) Write(b []byte) (int, error) {
 	return m.Conn.Write(b)
 }
 
+// DefaultMAC is a device's MAC address unless Options.MAC sets one.
+const DefaultMAC = "02:00:00:00:00:01"
+
+// Options configures a fake device.
+type Options struct {
+	Name     string
+	Key      string // empty: plaintext
+	MAC      string // empty: DefaultMAC
+	NotVoice bool   // no voice assistant in its device info
+}
+
 // Start listens on a free local port. The device is closed when the test
 // ends.
 func Start(t testing.TB, name, key string) *Device {
+	t.Helper()
+	return StartWith(t, Options{Name: name, Key: key})
+}
+
+// StartWith starts a device configured by opts.
+func StartWith(t testing.TB, opts Options) *Device {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := &Device{Name: name, Key: key, ln: ln, received: make(chan proto.Message, 256), conns: make(chan *esphome.Conn, 4)}
+	if opts.MAC == "" {
+		opts.MAC = DefaultMAC
+	}
+	d := &Device{Name: opts.Name, Key: opts.Key, MAC: opts.MAC, NotVoice: opts.NotVoice,
+		ln: ln, received: make(chan proto.Message, 256), conns: make(chan *esphome.Conn, 4)}
 	go d.serve()
 	t.Cleanup(func() { ln.Close() })
 	return d
@@ -103,7 +128,7 @@ func (d *Device) serve() {
 }
 
 func (d *Device) handle(nc net.Conn) {
-	c, err := esphome.Accept(mutable{Conn: nc, muted: &d.muted}, esphome.AcceptConfig{Key: d.Key, Name: d.Name, MAC: "02:00:00:00:00:01"})
+	c, err := esphome.Accept(mutable{Conn: nc, muted: &d.muted}, esphome.AcceptConfig{Key: d.Key, Name: d.Name, MAC: d.MAC})
 	if err != nil {
 		nc.Close()
 		return
@@ -122,8 +147,12 @@ func (d *Device) handle(nc net.Conn) {
 			d.mu.Lock()
 			d.current = c
 			d.mu.Unlock()
-			_ = c.Send(&esphomepb.DeviceInfoResponse{Name: d.Name, FriendlyName: d.Name, MacAddress: "02:00:00:00:00:01",
-				EsphomeVersion: "fake", VoiceAssistantFeatureFlags: 0b111})
+			var voice uint32 = 0b111
+			if d.NotVoice {
+				voice = 0
+			}
+			_ = c.Send(&esphomepb.DeviceInfoResponse{Name: d.Name, FriendlyName: d.Name, MacAddress: d.MAC,
+				EsphomeVersion: "fake", VoiceAssistantFeatureFlags: voice})
 			select {
 			case d.conns <- c:
 			default: // nobody is watching Connected; don't stall the device

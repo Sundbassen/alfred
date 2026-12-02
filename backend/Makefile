@@ -124,7 +124,7 @@ build:
 	go build -o hub ./cmd/hub
 	@echo "Build complete!"
 
-# Run the hub for satellites (#54): ALFRED_SATELLITES=<satellite-ip>:6053 make hub-run
+# Run the hub for satellites (#54); it finds them on the network: make hub-run
 # (see satellite/README.md). V=1 adds debug logs.
 hub-run: build
 	./hub $(if $(V),-v)

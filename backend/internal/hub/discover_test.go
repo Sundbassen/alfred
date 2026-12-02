@@ -253,7 +253,7 @@ func TestMissingKeyWarnedOncePerAddress(t *testing.T) {
 	}
 	time.Sleep(100 * time.Millisecond)
 	if n := l.count(warning); n != 3 {
-		t.Errorf("%d warnings for 5 reports, 3 of them at a new address, want 3", n)
+		t.Errorf("%d warnings for 6 reports, 3 of them at a new address, want 3", n)
 	}
 }
 

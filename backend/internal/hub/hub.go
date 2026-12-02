@@ -106,7 +106,9 @@ func (h *Hub) Run(ctx context.Context, assistant *app.Assistant, transcriber voi
 	go func() { errc <- h.media.serve() }()
 
 	var wg sync.WaitGroup
-	// keep keeps a satellite connected, once after (if set) is closed.
+	// keep keeps a satellite connected, once after (if set) is closed. Its
+	// link's done closes only once after has too, so done means "this link
+	// and every one before it have let go".
 	keep := func(cfg esphome.Config, after <-chan struct{}) *link {
 		ctx, stop := context.WithCancel(ctx)
 		l := &link{address: cfg.Address, stop: stop, done: make(chan struct{})}
@@ -116,6 +118,7 @@ func (h *Hub) Run(ctx context.Context, assistant *app.Assistant, transcriber voi
 				select {
 				case <-after:
 				case <-ctx.Done():
+					<-after // already stopped: it ends soon
 					return
 				}
 			}
@@ -162,8 +165,9 @@ func (h *Hub) Run(ctx context.Context, assistant *app.Assistant, transcriber voi
 // e.g. one configured in ALFRED_SATELLITES that moved; a proper way for
 // the hub and satellites to find each other is #65.)
 func (h *Hub) discovered(ctx context.Context, found <-chan esphome.Service, keep func(esphome.Config, <-chan struct{}) *link) {
-	links := make(map[string]*link)    // by MAC, or name without one
-	skipped := make(map[string]string) // devices without a key: id → address
+	links := make(map[string]*link)           // by MAC, or name without one
+	letGo := make(map[string]<-chan struct{}) // links stopped without a successor yet: their done
+	skipped := make(map[string]string)        // devices without a key: id → address
 	for {
 		var s esphome.Service
 		select {
@@ -187,6 +191,7 @@ func (h *Hub) discovered(ctx context.Context, found <-chan esphome.Service, keep
 			if l != nil { // moved, and now it can't be connected to
 				l.stop()
 				delete(links, id)
+				letGo[id] = l.done
 			}
 			if !s.Has(skipped[id]) {
 				skipped[id] = s.Address
@@ -198,7 +203,8 @@ func (h *Hub) discovered(ctx context.Context, found <-chan esphome.Service, keep
 			continue
 		}
 		delete(skipped, id)
-		var after <-chan struct{}
+		after := letGo[id]
+		delete(letGo, id)
 		if l != nil {
 			// Moved: the new link waits for the old one (and its MAC) to
 			// let go, without holding up this loop.

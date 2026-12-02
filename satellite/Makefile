@@ -29,6 +29,17 @@ WAKE_DIR ?= $(DEPS_DIR)/openwakeword
 NAME ?= alfred-laptop
 PORT ?= 6053
 
+# The sound when the satellite hears the wake word: a file, or none for
+# silence. The default is linux-voice-assistant's short (0.4 s) chime rather
+# than its 0.9 s one.
+WAKE_SOUND ?= $(LVA_DIR)/sounds/wake_word_triggered_old.wav
+SILENCE := $(DEPS_DIR)/silence.wav
+WAKE_SOUND_FILE = $(if $(filter none,$(WAKE_SOUND)),$(SILENCE),$(WAKE_SOUND))
+# 1: stream the command while the wake sound plays, so words said straight
+# after "hey alfred" reach the hub. 0: wait for the sound to finish first
+# (linux-voice-assistant's default), losing what is said meanwhile.
+LISTEN_DURING_CHIME ?= 1
+
 laptop-install:
 	@if [ ! -d "$(LVA_DIR)/.git" ]; then \
 		git init -q $(LVA_DIR) && git -C $(LVA_DIR) remote add origin $(LVA_REPO); \
@@ -53,16 +64,25 @@ $(WAKE_DIR)/hey_alfred.json: linux/hey_alfred.json
 	mkdir -p $(WAKE_DIR)
 	cp linux/hey_alfred.json $@
 
+# A 10 ms silent wav for WAKE_SOUND=none (linux-voice-assistant always plays
+# a wake sound).
+$(SILENCE):
+	mkdir -p $(DEPS_DIR)
+	python3 -I -c 'import sys, wave; w = wave.open(sys.argv[1], "wb"); w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000); w.writeframes(bytes(320)); w.close()' $@
+
 # Run the satellite: it listens on PORT for the hub (ESPHome native API,
 # plaintext in this version) and announces itself over mDNS. DEBUG=1 for its
 # debug log. Without the ONNX model on this machine (a Pi, with WAKE_DIR set
 # to a model exported on the laptop), it runs with what is in WAKE_DIR.
-laptop: $(if $(wildcard $(WAKE_MODEL_ONNX)),laptop-model)
+laptop: $(if $(wildcard $(WAKE_MODEL_ONNX)),laptop-model) $(if $(filter none,$(WAKE_SOUND)),$(SILENCE))
 	@if [ ! -x "$(LVA_DIR)/.venv/bin/linux-voice-assistant" ]; then \
 		echo "Run make laptop-install first."; exit 1; \
 	fi
 	@if [ ! -f "$(WAKE_DIR)/hey_alfred.tflite" ] || [ ! -f "$(WAKE_DIR)/hey_alfred.json" ]; then \
 		echo "No wake word model in $(WAKE_DIR): train one (trainwakeword/), or set WAKE_DIR."; exit 1; \
+	fi
+	@if [ ! -f "$(WAKE_SOUND_FILE)" ]; then \
+		echo "No wake sound $(WAKE_SOUND_FILE): set WAKE_SOUND to a file, or to none."; exit 1; \
 	fi
 	$(LVA_DIR)/.venv/bin/linux-voice-assistant \
 		--name $(NAME) \
@@ -71,4 +91,6 @@ laptop: $(if $(wildcard $(WAKE_MODEL_ONNX)),laptop-model)
 		--wake-model hey_alfred \
 		--preferences-file $(DEPS_DIR)/preferences.json \
 		--download-dir $(DEPS_DIR)/downloads \
+		--wakeup-sound $(WAKE_SOUND_FILE) \
+		$(if $(filter 1,$(LISTEN_DURING_CHIME)),--listen-during-wake-sound) \
 		$(if $(DEBUG),--debug)

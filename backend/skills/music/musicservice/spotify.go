@@ -43,19 +43,21 @@ type SpotifyConfig struct {
 	// Device is the Spotify Connect name of this speaker's receiver (e.g.
 	// spotifyd running with device_name "Alfred").
 	Device string
-	// DeviceName, if set, names the receiver per request instead (the hub:
-	// the receiver of the satellite that heard the command); "" falls back
-	// to Device.
-	DeviceName func() string
+	// CurrentDevice, if set, names the receiver music starts on, per
+	// request (the hub: the receiver of the satellite that heard the
+	// command; "" falls back to Device). Pause, resume, next, previous
+	// and shuffle then go to whatever is playing (Spotify's active
+	// device), wherever they were said.
+	CurrentDevice func() string
 }
 
 // Spotify is a music.Player backed by the Spotify Web API.
 type Spotify struct {
-	client     *http.Client
-	api        string
-	device     string
-	deviceName func() string // optional, see SpotifyConfig.DeviceName
-	shuffle    func(n int, swap func(i, j int))
+	client  *http.Client
+	api     string
+	device  string
+	current func() string // optional, see SpotifyConfig.CurrentDevice
+	shuffle func(n int, swap func(i, j int))
 }
 
 var _ music.Player = (*Spotify)(nil)
@@ -72,7 +74,7 @@ func NewSpotify(cfg SpotifyConfig) (*Spotify, error) {
 	}
 	src := oauth2.ReuseTokenSource(tok, newSavingTokenSource(SpotifyOAuth(cfg.ClientID), tok, cfg.TokenFile))
 	s := newSpotify(oauth2.NewClient(context.Background(), src), spotifyAPI, cfg.Device)
-	s.deviceName = cfg.DeviceName
+	s.current = cfg.CurrentDevice
 	return s, nil
 }
 
@@ -108,7 +110,7 @@ func (s *Spotify) Play(ctx context.Context, t music.Target, query string) (music
 	default:
 		return music.Item{}, errors.WithMessagef(fault.ErrNotFound, "Spotify search %q: no results", query)
 	}
-	return item, s.playerCall(ctx, t, http.MethodPut, "/me/player/play", body)
+	return item, s.playerCall(ctx, t, true, http.MethodPut, "/me/player/play", body)
 }
 
 // PlayMix plays a mix of the artists' tracks: each artist's tracks are
@@ -146,7 +148,7 @@ func (s *Spotify) PlayMix(ctx context.Context, t music.Target, artists []string)
 	if len(mix) == 0 {
 		return nil, errors.WithMessagef(fault.ErrNotFound, "no tracks for %v", artists)
 	}
-	return names, s.playerCall(ctx, t, http.MethodPut, "/me/player/play", playBody{URIs: mix})
+	return names, s.playerCall(ctx, t, true, http.MethodPut, "/me/player/play", playBody{URIs: mix})
 }
 
 func (s *Spotify) findArtist(ctx context.Context, name string) (artist, error) {
@@ -189,19 +191,19 @@ func (s *Spotify) artistTracks(ctx context.Context, a artist) ([]string, error) 
 }
 
 func (s *Spotify) Pause(ctx context.Context, t music.Target) error {
-	return s.playerCall(ctx, t, http.MethodPut, "/me/player/pause", nil)
+	return s.playerCall(ctx, t, false, http.MethodPut, "/me/player/pause", nil)
 }
 
 func (s *Spotify) Resume(ctx context.Context, t music.Target) error {
-	return s.playerCall(ctx, t, http.MethodPut, "/me/player/play", nil)
+	return s.playerCall(ctx, t, false, http.MethodPut, "/me/player/play", nil)
 }
 
 func (s *Spotify) Next(ctx context.Context, t music.Target) error {
-	return s.playerCall(ctx, t, http.MethodPost, "/me/player/next", nil)
+	return s.playerCall(ctx, t, false, http.MethodPost, "/me/player/next", nil)
 }
 
 func (s *Spotify) Previous(ctx context.Context, t music.Target) error {
-	return s.playerCall(ctx, t, http.MethodPost, "/me/player/previous", nil)
+	return s.playerCall(ctx, t, false, http.MethodPost, "/me/player/previous", nil)
 }
 
 // NowPlaying returns the track playing on the account, on whichever device
@@ -223,30 +225,42 @@ func (s *Spotify) NowPlaying(ctx context.Context, _ music.Target) (music.Item, e
 
 // SetShuffle turns shuffle on or off on the target's device.
 func (s *Spotify) SetShuffle(ctx context.Context, t music.Target, on bool) error {
-	id, err := s.deviceID(ctx, t)
+	id, err := s.deviceID(ctx, t, false)
 	if err != nil {
 		return err
 	}
-	return s.call(ctx, http.MethodPut, "/me/player/shuffle",
-		url.Values{"device_id": {id}, "state": {strconv.FormatBool(on)}}, nil, nil)
+	q := url.Values{"state": {strconv.FormatBool(on)}}
+	if id != "" {
+		q.Set("device_id", id)
+	}
+	return s.call(ctx, http.MethodPut, "/me/player/shuffle", q, nil, nil)
 }
 
 // playerCall runs a player command on the target's device.
-func (s *Spotify) playerCall(ctx context.Context, t music.Target, method, path string, body any) error {
-	id, err := s.deviceID(ctx, t)
+func (s *Spotify) playerCall(ctx context.Context, t music.Target, start bool, method, path string, body any) error {
+	id, err := s.deviceID(ctx, t, start)
 	if err != nil {
 		return err
 	}
-	return s.call(ctx, method, path, url.Values{"device_id": {id}}, body, nil)
+	var q url.Values
+	if id != "" {
+		q = url.Values{"device_id": {id}}
+	}
+	return s.call(ctx, method, path, q, body, nil)
 }
 
-// deviceID finds the Spotify Connect device to play on: the configured
-// device for this speaker (or the one DeviceName names now), or the
-// target's speaker name.
-func (s *Spotify) deviceID(ctx context.Context, t music.Target) (string, error) {
+// deviceID finds the Spotify Connect device a command goes to: the
+// target's speaker if named, else the configured device for this speaker.
+// With CurrentDevice set (the hub), a command that starts music (start)
+// goes to the device it names, and the others to whatever is playing: ""
+// (no device_id: Spotify's active device).
+func (s *Spotify) deviceID(ctx context.Context, t music.Target, start bool) (string, error) {
 	name := s.device
-	if s.deviceName != nil {
-		if n := s.deviceName(); n != "" {
+	if s.current != nil && t.Speaker == "" {
+		if !start {
+			return "", nil
+		}
+		if n := s.current(); n != "" {
 			name = n
 		}
 	}

@@ -105,7 +105,9 @@ is one for each satellite: it runs a [librespot](https://github.com/librespot-or
 (MIT, unofficial, needs Spotify Premium) per satellite, named
 `Alfred <the satellite's friendly name>`, and streams what it plays to the
 satellite's media player. "Play some jazz" plays on the satellite that heard
-it, and the Spotify apps show each satellite as a speaker. Replies and timers
+it; "pause", "next" and the rest go to whatever is playing, wherever you say
+them. The Spotify apps show each satellite as a speaker. A satellite without a
+media player gets no receiver. Replies and timers
 duck the music (the satellite does that). Setup, once:
 
 ```sh
@@ -114,8 +116,14 @@ cd backend
 make librespot-login    # log in in the browser; Ctrl-C once it says "Authenticated as"
 ```
 
+On a headless hub, the login's browser page redirects to port 5588 on the
+hub: connect with `ssh -L 5588:127.0.0.1:5588 <hub>` and open the printed URL
+on your own machine, or log in on a machine with a browser and copy its
+`credentials.json` to the hub.
+
 The login is cached in `~/.config/alfred/librespot` (`ALFRED_LIBRESPOT_CACHE`)
-and shared by all satellites: one household account. A Spotify account plays
+and shared by all satellites (each receiver runs with its own copy): one
+household account. A Spotify account plays
 on one device at a time, so different music in two rooms at once needs two
 accounts. The music skill itself still needs its own login (`make
 spotify-login`, see the main README). Without librespot or its login, the hub

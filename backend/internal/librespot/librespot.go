@@ -9,7 +9,7 @@
 package librespot
 
 import (
-	"bufio"
+	"bytes"
 	"context"
 	"io"
 	"log/slog"
@@ -17,6 +17,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"gitlab.com/tozd/go/errors"
@@ -24,18 +26,13 @@ import (
 	"github.com/sundbassen/alfred/internal/platform/fault"
 )
 
-// The PCM librespot writes: 44.1 kHz, stereo, signed 16-bit little endian.
-const (
-	SampleRate = 44100
-	Channels   = 2
-)
-
 // Config configures a receiver.
 type Config struct {
 	// Binary is the librespot executable.
 	Binary string
-	// CacheDir holds the login's cached credentials (credentials.json),
-	// shared by all receivers.
+	// CacheDir holds the login's cached credentials (credentials.json).
+	// Each receiver runs with its own copy (in CacheDir/receivers), since
+	// librespot rewrites the file and receivers run side by side.
 	CacheDir string
 	// Logger gets librespot's own log lines at debug level.
 	Logger *slog.Logger
@@ -56,21 +53,23 @@ func Check(cfg Config) error {
 	if _, err := exec.LookPath(cfg.Binary); err != nil {
 		return errors.Prefix(errors.WithMessagef(err, "librespot %s", cfg.Binary), fault.ErrNotFound)
 	}
-	if _, err := os.Stat(filepath.Join(cfg.CacheDir, "credentials.json")); err != nil {
+	f, err := os.Open(filepath.Join(cfg.CacheDir, "credentials.json"))
+	if err != nil {
 		return errors.Prefix(errors.WithMessagef(err, "no Spotify login in %s (run make librespot-login)", cfg.CacheDir), fault.ErrUnauthorized)
 	}
-	return nil
+	return errors.WithStack(f.Close())
 }
 
-// args are librespot's arguments for a receiver named name.
-func args(cfg Config, name string) []string {
+// args are librespot's arguments for a receiver named name, with its own
+// cache in dir.
+func args(name, dir string) []string {
 	return []string{
 		"--name", name,
 		"--device-type", "speaker",
 		"--backend", "pipe", // PCM on stdout
 		"--format", "S16",
 		"--bitrate", "320",
-		"--system-cache", cfg.CacheDir, // the login, shared
+		"--system-cache", dir, // its copy of the login
 		"--disable-audio-cache",
 		"--disable-discovery",    // only the household login, not whoever is on the network
 		"--volume-ctrl", "fixed", // the satellite's own volume applies
@@ -117,40 +116,90 @@ func Run(ctx context.Context, cfg Config, name string, w io.Writer) {
 }
 
 func runOnce(ctx context.Context, cfg Config, name string, w io.Writer, logger *slog.Logger) error {
-	cmd := exec.CommandContext(ctx, cfg.Binary, args(cfg, name)...)
-	cmd.Stdout = w
-	stderr, err := cmd.StderrPipe()
+	dir, err := receiverCache(cfg.CacheDir, name)
 	if err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(ctx, cfg.Binary, args(name, dir)...)
+	cmd.Stdout = w
+	logs := &lineLogger{logger: logger}
+	cmd.Stderr = logs
+	// Stop it politely, so it leaves Spotify cleanly; killed after WaitDelay.
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 3 * time.Second
+	if err := cmd.Run(); err != nil {
+		if line := logs.lastLine(); line != "" {
+			return errors.WithMessagef(errors.WithStack(err), "librespot: %s", line)
+		}
 		return errors.WithStack(err)
 	}
-	cmd.WaitDelay = 2 * time.Second
-	if err := cmd.Start(); err != nil {
-		return errors.WithMessagef(err, "start %s", cfg.Binary)
-	}
-	last := forwardLogs(stderr, logger)
-	err = cmd.Wait()
-	if line := <-last; line != "" {
-		return errors.WithMessagef(errors.WithStack(err), "librespot: %s", line)
-	}
-	return errors.WithStack(err)
+	return nil
 }
 
-// forwardLogs logs librespot's stderr at debug level and delivers its last
-// line once it ends, for the error when it exits.
-func forwardLogs(r io.Reader, logger *slog.Logger) <-chan string {
-	last := make(chan string, 1)
-	go func() {
-		var line string
-		sc := bufio.NewScanner(r)
-		for sc.Scan() {
-			if text := strings.TrimSpace(sc.Text()); text != "" {
-				line = text
-				logger.Debug("librespot", slog.String("line", text))
-			}
+// receiverCache is the cache directory of the receiver named name: its own,
+// with a fresh copy of the login (written atomically).
+func receiverCache(cacheDir, name string) (string, error) {
+	dir := filepath.Join(cacheDir, "receivers", sanitize(name))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", errors.WithStack(err)
+	}
+	creds, err := os.ReadFile(filepath.Join(cacheDir, "credentials.json"))
+	if err != nil {
+		return "", errors.Prefix(errors.WithMessage(err, "no Spotify login (run make librespot-login)"), fault.ErrUnauthorized)
+	}
+	tmp := filepath.Join(dir, "credentials.json.tmp")
+	if err := os.WriteFile(tmp, creds, 0o600); err != nil {
+		return "", errors.WithStack(err)
+	}
+	return dir, errors.WithStack(os.Rename(tmp, filepath.Join(dir, "credentials.json")))
+}
+
+// sanitize makes a receiver name a directory name.
+func sanitize(name string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_':
+			return r
+		default:
+			return '_'
 		}
-		last <- line
-	}()
-	return last
+	}, name)
+}
+
+// lineLogger is librespot's stderr: each line goes to the debug log, and
+// the last one is kept for the error when it exits.
+type lineLogger struct {
+	logger *slog.Logger
+	mu     sync.Mutex
+	buf    []byte
+	last   string
+}
+
+func (l *lineLogger) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.buf = append(l.buf, p...)
+	for {
+		i := bytes.IndexByte(l.buf, '\n')
+		if i < 0 {
+			break
+		}
+		if line := strings.TrimSpace(string(l.buf[:i])); line != "" {
+			l.last = line
+			l.logger.Debug("librespot", slog.String("line", line))
+		}
+		l.buf = l.buf[i+1:]
+	}
+	return len(p), nil
+}
+
+func (l *lineLogger) lastLine() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if line := strings.TrimSpace(string(l.buf)); line != "" {
+		return line
+	}
+	return l.last
 }
 
 func errString(err error) string {

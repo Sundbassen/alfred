@@ -3,6 +3,8 @@ package librespot
 import (
 	"bytes"
 	"context"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -67,6 +69,9 @@ func (s *syncBuffer) String() string {
 func TestRunWritesAndRestarts(t *testing.T) {
 	binary, argsFile := fakeLibrespot(t)
 	cache := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cache, "credentials.json"), []byte(`{"login":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	var out syncBuffer
 	done := make(chan struct{})
@@ -94,9 +99,31 @@ func TestRunWritesAndRestarts(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := strings.SplitN(string(args), "\n", 2)[0]
-	for _, want := range []string{"--name Alfred Kitchen", "--backend pipe", "--system-cache " + cache, "--disable-discovery", "--volume-ctrl fixed"} {
+	// Its own copy of the login.
+	if creds, err := os.ReadFile(filepath.Join(cache, "receivers", "Alfred_Kitchen", "credentials.json")); err != nil || string(creds) != `{"login":1}` {
+		t.Errorf("receiver's login copy %q, %v", creds, err)
+	}
+	own := filepath.Join(cache, "receivers", "Alfred_Kitchen")
+	for _, want := range []string{"--name Alfred Kitchen", "--backend pipe", "--system-cache " + own, "--disable-discovery", "--volume-ctrl fixed"} {
 		if !strings.Contains(first, want) {
 			t.Errorf("args %q lack %q", first, want)
 		}
+	}
+}
+
+func TestRunErrorKeepsLastLine(t *testing.T) {
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "librespot")
+	script := "#!/bin/sh\necho 'starting' >&2\necho 'Credentials are required' >&2\nexit 1\n"
+	if err := os.WriteFile(binary, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cache := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cache, "credentials.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := runOnce(context.Background(), Config{Binary: binary, CacheDir: cache}, "x", io.Discard, slog.New(slog.DiscardHandler))
+	if err == nil || !strings.Contains(err.Error(), "Credentials are required") {
+		t.Errorf("error %v, want librespot's last line", err)
 	}
 }

@@ -96,10 +96,10 @@ func run(vad string, verbose bool, logger *slog.Logger) error {
 	}
 	defer model.Close()
 
-	// Music plays on the satellite that heard the command (its receiver),
-	// unless ALFRED_SPOTIFY_DEVICE names another device and the hub plays
-	// no music.
-	cfg.Spotify.DeviceName = h.SpotifyDevice
+	// "Play …" starts music on the receiver of the satellite that heard it;
+	// ALFRED_SPOTIFY_DEVICE applies when there's none (no receivers, or no
+	// satellite to target). Pause, next and the rest go to whatever plays.
+	cfg.Spotify.CurrentDevice = h.SpotifyDevice
 
 	// Timers ring on the satellites (the hub is the clock's announcer), and
 	// the volume is theirs (the hub is the volume skill's mixer).

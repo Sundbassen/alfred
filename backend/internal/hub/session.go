@@ -32,10 +32,10 @@ type session struct {
 	detector    voice.SilenceDetector
 	logger      *slog.Logger
 	entities    *entities // what the satellite reported: its media player
-	speaker     *speaker  // its Spotify Connect speaker; nil without music
 
-	mu  sync.Mutex
-	run *run // the pipeline run in progress, if any
+	mu      sync.Mutex
+	run     *run     // the pipeline run in progress, if any
+	speaker *speaker // its Spotify Connect speaker; nil without music (or a media player)
 
 	announcing sync.Mutex    // one announcement at a time, from request to confirmation
 	announced  chan bool     // VoiceAssistantAnnounceFinished
@@ -291,5 +291,34 @@ func (s *session) announce(ctx context.Context, mediaID, text string) error {
 		return errors.WithMessage(fault.ErrServiceUnavailable, "the satellite disconnected")
 	case <-ctx.Done():
 		return errors.WithMessage(fault.ErrTimeout, "the satellite didn't confirm the announcement")
+	}
+}
+
+// speakerOf returns the satellite's Spotify Connect speaker, nil without
+// one.
+func (s *session) speakerOf() *speaker {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.speaker
+}
+
+// becomeSpeaker makes sp the satellite's speaker, unless the connection is
+// over, and attaches it (music playing starts on it).
+func (s *session) becomeSpeaker(sp *speaker) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	select {
+	case <-s.done:
+		return
+	default:
+	}
+	s.speaker = sp
+	sp.attach(s)
+}
+
+// leaveSpeaker detaches the satellite's speaker once the connection is over.
+func (s *session) leaveSpeaker() {
+	if sp := s.speakerOf(); sp != nil {
+		sp.detach(s)
 	}
 }

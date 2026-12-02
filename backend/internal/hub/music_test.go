@@ -61,6 +61,22 @@ func wantPlay(t *testing.T, d *esphometest.Device) string {
 	}
 }
 
+// wantNoPlay checks the hub doesn't tell d to play for a while.
+func wantNoPlay(t *testing.T, d *esphometest.Device, why string) {
+	t.Helper()
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case m := <-d.Received():
+			if c, ok := m.(*esphomepb.MediaPlayerCommandRequest); ok && c.HasMediaUrl {
+				t.Fatalf("the hub started music: %s", why)
+			}
+		case <-deadline:
+			return
+		}
+	}
+}
+
 // wantStop waits for the hub to tell d's media player to stop.
 func wantStop(t *testing.T, d *esphometest.Device) {
 	t.Helper()
@@ -78,37 +94,58 @@ func wantStop(t *testing.T, d *esphometest.Device) {
 	}
 }
 
-func startMusic(t *testing.T) (*Hub, *esphometest.Device, receiverRun) {
+func wantReceiver(t *testing.T, rx fakeReceiver) receiverRun {
 	t.Helper()
-	d := esphometest.StartWith(t, esphometest.Options{Name: "kitchen"})
-	rx := make(fakeReceiver, 1)
-	h := runHub(t, Config{Satellites: []esphome.Config{{Address: d.Addr()}}, Receiver: rx.run})
-	var run receiverRun
 	select {
-	case run = <-rx:
+	case run := <-rx:
+		return run
 	case <-time.After(5 * time.Second):
 		t.Fatal("the hub didn't start a receiver")
+		return receiverRun{}
 	}
+}
+
+func startMusic(t *testing.T) (*Hub, *esphometest.Device, fakeReceiver, receiverRun) {
+	t.Helper()
+	d := esphometest.StartWith(t, esphometest.Options{Name: "kitchen"})
+	rx := make(fakeReceiver, 4)
+	h := runHub(t, Config{Satellites: []esphome.Config{{Address: d.Addr()}}, Receiver: rx.run})
+	run := wantReceiver(t, rx)
 	if run.name != "Alfred kitchen" {
 		t.Errorf("receiver %q, want Alfred kitchen", run.name)
 	}
 	wantSubscribed(t, d)
-	return h, d, run
+	return h, d, rx, run
+}
+
+func get(t *testing.T, method, url string) *http.Response {
+	t.Helper()
+	req, err := http.NewRequest(method, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { resp.Body.Close() })
+	return resp
 }
 
 func TestMusicPlaysOnTheSatellite(t *testing.T) {
-	h, d, run := startMusic(t)
+	h, d, _, run := startMusic(t)
 	if got := h.SpotifyDevice(); got != "Alfred kitchen" {
 		t.Errorf("SpotifyDevice = %q, want Alfred kitchen", got)
 	}
 
+	// The receiver is held until the satellite listens: nothing is lost.
 	go play(run.w, 300*time.Millisecond)
 	url := wantPlay(t, d)
-	resp, err := http.Get(url)
-	if err != nil {
-		t.Fatal(err)
+	if head := get(t, http.MethodHead, url); head.StatusCode != http.StatusOK || head.Header.Get("Content-Type") != "audio/wav" {
+		t.Errorf("HEAD: %s, %q", head.Status, head.Header.Get("Content-Type"))
 	}
-	defer resp.Body.Close()
+	time.Sleep(200 * time.Millisecond) // a HEAD doesn't count as listening
+	resp := get(t, http.MethodGet, url)
 	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "audio/wav" {
 		t.Fatalf("stream: %s, %q", resp.Status, resp.Header.Get("Content-Type"))
 	}
@@ -116,10 +153,10 @@ func TestMusicPlaysOnTheSatellite(t *testing.T) {
 	if _, err := io.ReadFull(resp.Body, header); err != nil || !bytes.Equal(header, streamingWAVHeader()) {
 		t.Fatalf("stream header %x, %v", header, err)
 	}
-	go play(run.w, 300*time.Millisecond) // music written while listening arrives
-	got := make([]byte, 4096)
-	if _, err := io.ReadFull(resp.Body, got); err != nil || !bytes.Equal(got, pcm(time.Second)[:4096]) {
-		t.Fatalf("stream audio %x…, %v", got[:8], err)
+	want := pcm(300 * time.Millisecond)
+	got := make([]byte, len(want))
+	if _, err := io.ReadFull(resp.Body, got); err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("stream audio: %d bytes (%v), want the whole %d from the start", len(got), err, len(want))
 	}
 
 	// The music pauses: the hub stops the satellite, and the stream ends.
@@ -131,25 +168,46 @@ func TestMusicPlaysOnTheSatellite(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("the stream didn't end when the music stopped")
 	}
-	if _, err := http.Get(url); err == nil {
-		if r, _ := http.Get(url); r != nil && r.StatusCode != http.StatusNotFound {
-			t.Errorf("an ended stream: %s, want 404", r.Status)
-		}
+	if ended := get(t, http.MethodGet, url); ended.StatusCode != http.StatusNotFound {
+		t.Errorf("an ended stream: %s, want 404", ended.Status)
+	}
+}
+
+func TestMusicNobodyListens(t *testing.T) {
+	// A satellite that never fetches the stream holds the receiver only
+	// for a while.
+	musicJoinWait = 300 * time.Millisecond
+	t.Cleanup(func() { musicJoinWait = 5 * time.Second })
+	_, d, _, run := startMusic(t)
+	done := make(chan struct{})
+	go func() { play(run.w, 100*time.Millisecond); close(done) }()
+	wantPlay(t, d)
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the receiver was held although nobody listens")
 	}
 }
 
 func TestMusicIsPacedToRealTime(t *testing.T) {
-	_, d, run := startMusic(t)
-	start := time.Now()
-	play(run.w, 1500*time.Millisecond)
-	if took := time.Since(start); took < 1500*time.Millisecond-musicLead-100*time.Millisecond {
-		t.Errorf("1.5 s of music taken in %v, want about real time", took)
+	_, d, _, run := startMusic(t)
+	took := make(chan time.Duration, 1)
+	go func() {
+		start := time.Now()
+		play(run.w, 1500*time.Millisecond)
+		took <- time.Since(start)
+	}()
+	resp := get(t, http.MethodGet, wantPlay(t, d))
+	go func() { _, _ = io.Copy(io.Discard, resp.Body) }()
+	if d := <-took; d < 1500*time.Millisecond-musicLead-100*time.Millisecond {
+		t.Errorf("1.5 s of music taken in %v, want about real time", d)
 	}
-	wantPlay(t, d)
 }
 
 func TestMusicResumesAfterReconnect(t *testing.T) {
-	_, d, run := startMusic(t)
+	musicJoinWait = 300 * time.Millisecond
+	t.Cleanup(func() { musicJoinWait = 5 * time.Second })
+	_, d, rx, run := startMusic(t)
 	stop := make(chan struct{})
 	defer close(stop)
 	go func() {
@@ -166,6 +224,50 @@ func TestMusicResumesAfterReconnect(t *testing.T) {
 	d.Drop() // the satellite restarts; the receiver keeps playing
 	wantSubscribed(t, d)
 	wantPlay(t, d)
+	select {
+	case again := <-rx:
+		t.Errorf("a second receiver %q for the same satellite", again.name)
+	case <-time.After(500 * time.Millisecond):
+	}
+}
+
+func TestMusicStoppedWhileAway(t *testing.T) {
+	// The music stops while the satellite is disconnected: it doesn't start
+	// again when the satellite comes back.
+	musicJoinWait, musicIdle = 200*time.Millisecond, 300*time.Millisecond
+	t.Cleanup(func() { musicJoinWait, musicIdle = 5*time.Second, 1500*time.Millisecond })
+	_, d, _, run := startMusic(t)
+	go play(run.w, 100*time.Millisecond)
+	wantPlay(t, d)
+	d.Drop() // back after Keep's 1 s backoff, by when the music stopped
+	wantSubscribed(t, d)
+	wantNoPlay(t, d, "the music had stopped while it was away")
+}
+
+func TestNoMusicWithoutMediaPlayer(t *testing.T) {
+	d := esphometest.StartWith(t, esphometest.Options{Name: "kitchen", NoMediaPlayer: true})
+	rx := make(fakeReceiver, 1)
+	h := runHub(t, Config{Satellites: []esphome.Config{{Address: d.Addr()}}, Receiver: rx.run})
+	wantSubscribed(t, d)
+	select {
+	case run := <-rx:
+		t.Errorf("receiver %q for a satellite without a media player", run.name)
+	case <-time.After(1500 * time.Millisecond):
+	}
+	if got := h.SpotifyDevice(); got != "" {
+		t.Errorf("SpotifyDevice = %q, want \"\"", got)
+	}
+}
+
+func TestMusicNamesDontCollide(t *testing.T) {
+	a := esphometest.StartWith(t, esphometest.Options{Name: "kitchen", MAC: "02:00:00:00:00:0a"})
+	b := esphometest.StartWith(t, esphometest.Options{Name: "kitchen", MAC: "02:00:00:00:00:0b"})
+	rx := make(fakeReceiver, 2)
+	runHub(t, Config{Satellites: []esphome.Config{{Address: a.Addr()}, {Address: b.Addr()}}, Receiver: rx.run})
+	first, second := wantReceiver(t, rx), wantReceiver(t, rx)
+	if first.name == second.name {
+		t.Errorf("both receivers are named %q", first.name)
+	}
 }
 
 func TestNoSpotifyDeviceWithoutMusic(t *testing.T) {

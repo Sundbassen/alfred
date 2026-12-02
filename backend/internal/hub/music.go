@@ -29,11 +29,18 @@ const (
 	// musicLead is how far ahead of real time the hub sends music: enough
 	// to ride out network hiccups, little enough that a pause is heard soon.
 	musicLead = 500 * time.Millisecond
+	// musicCommandTimeout bounds telling a satellite to play or stop.
+	musicCommandTimeout = 5 * time.Second
+)
+
+// Variables for the tests:
+var (
+	// musicJoinWait bounds how long the receiver is held at the start of
+	// the music until the satellite listens, so its opening isn't lost.
+	musicJoinWait = 5 * time.Second
 	// musicIdle is how long the receiver writes nothing before the music
 	// counts as paused or stopped (librespot writes nothing while paused).
 	musicIdle = 1500 * time.Millisecond
-	// musicCommandTimeout bounds telling a satellite to play or stop.
-	musicCommandTimeout = 5 * time.Second
 )
 
 // speaker is a satellite as a Spotify Connect speaker. It outlives the
@@ -43,31 +50,55 @@ type speaker struct {
 	hub    *Hub
 	name   string // the receiver's Spotify Connect name
 	logger *slog.Logger
+	// spawn runs a goroutine for the hub's lifetime (Run's context and
+	// WaitGroup), so play and watch end with the hub.
+	spawn func(func(ctx context.Context))
 
 	mu        sync.Mutex
 	session   *session // the satellite's connection; nil while disconnected
 	stream    *stream  // the music playing; nil while idle
+	waiting   bool     // the stream waits for its listener (musicJoinWait)
 	lastWrite time.Time
-	start     time.Time // when the stream's first byte was due
+	start     time.Time // when the stream's next byte after sent is due, minus sent
 	sent      int64     // bytes written since start
 }
 
 // Write takes the receiver's PCM: it starts a stream when music starts,
-// hands it to the stream's listener and paces the receiver to real time
-// (it blocks while more than musicLead ahead).
+// holding the receiver until the satellite listens (at most musicJoinWait,
+// so the opening isn't lost), hands it to the stream's listener and paces
+// the receiver to real time (it blocks while more than musicLead ahead).
 func (sp *speaker) Write(p []byte) (int, error) {
-	now := time.Now()
 	sp.mu.Lock()
 	if sp.stream == nil {
-		sp.stream = newStream()
-		sp.start, sp.sent = now, 0
-		sp.hub.media.addStream(sp.stream)
+		st := newStream()
+		sp.stream, sp.waiting = st, true
+		sp.hub.media.addStream(st)
 		sp.logger.Info("🎵 Music started on satellite")
-		go sp.play(sp.session, sp.stream)
-		go sp.watch(sp.stream)
+		s := sp.session
+		sp.spawn(func(ctx context.Context) { sp.play(ctx, s, st) })
+		sp.spawn(func(ctx context.Context) { sp.watch(ctx, st) })
 	}
-	st := sp.stream
+	st, waiting := sp.stream, sp.waiting
+	sp.mu.Unlock()
+	if waiting {
+		join := time.NewTimer(musicJoinWait)
+		select {
+		case <-st.joined:
+		case <-join.C:
+		}
+		join.Stop()
+	}
+
+	now := time.Now()
+	sp.mu.Lock()
+	if sp.stream == st && sp.waiting {
+		sp.waiting = false
+		sp.start, sp.sent = now, 0
+	}
 	due := sp.start.Add(time.Duration(sp.sent) * time.Second / musicBytesPS)
+	if due.Before(now) { // behind (a stall, a short pause): the clock starts over
+		sp.start, sp.sent, due = now, 0, now
+	}
 	sp.sent += int64(len(p))
 	sp.lastWrite = now
 	sp.mu.Unlock()
@@ -79,18 +110,26 @@ func (sp *speaker) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// watch ends st once the receiver stops writing: it stops the satellite's
-// media player and closes the stream.
-func (sp *speaker) watch(st *stream) {
+// watch ends st once the receiver stops writing (not counting the wait
+// for the satellite to listen): it stops the satellite's media player and
+// closes the stream. It ends with the hub.
+func (sp *speaker) watch(ctx context.Context, st *stream) {
 	t := time.NewTicker(musicIdle / 4)
 	defer t.Stop()
-	for range t.C {
+	for {
+		select {
+		case <-ctx.Done():
+			st.close()
+			sp.hub.media.removeStream(st)
+			return
+		case <-t.C:
+		}
 		sp.mu.Lock()
 		if sp.stream != st {
 			sp.mu.Unlock()
 			return
 		}
-		if time.Since(sp.lastWrite) < musicIdle {
+		if sp.waiting || time.Since(sp.lastWrite) < musicIdle {
 			sp.mu.Unlock()
 			continue
 		}
@@ -100,7 +139,7 @@ func (sp *speaker) watch(st *stream) {
 		sp.logger.Info("🎵 Music stopped on satellite")
 		st.close()
 		sp.hub.media.removeStream(st)
-		sp.stop(s)
+		sp.stop(ctx, s)
 		return
 	}
 }
@@ -113,7 +152,7 @@ func (sp *speaker) attach(s *session) {
 	st := sp.stream
 	sp.mu.Unlock()
 	if st != nil {
-		go sp.play(s, st)
+		sp.spawn(func(ctx context.Context) { sp.play(ctx, s, st) })
 	}
 }
 
@@ -127,11 +166,11 @@ func (sp *speaker) detach(s *session) {
 }
 
 // play tells the satellite's media player to play st.
-func (sp *speaker) play(s *session, st *stream) {
+func (sp *speaker) play(ctx context.Context, s *session, st *stream) {
 	if s == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), musicCommandTimeout)
+	ctx, cancel := context.WithTimeout(ctx, musicCommandTimeout)
 	defer cancel()
 	playing := esphomepb.MediaPlayerState_MEDIA_PLAYER_STATE_PLAYING
 	err := s.command(ctx, &esphomepb.MediaPlayerCommandRequest{HasMediaUrl: true, MediaUrl: s.hub.media.streamURL(s.host, st.token)},
@@ -143,11 +182,11 @@ func (sp *speaker) play(s *session, st *stream) {
 }
 
 // stop tells the satellite's media player to stop.
-func (sp *speaker) stop(s *session) {
+func (sp *speaker) stop(ctx context.Context, s *session) {
 	if s == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), musicCommandTimeout)
+	ctx, cancel := context.WithTimeout(ctx, musicCommandTimeout)
 	defer cancel()
 	playing := esphomepb.MediaPlayerState_MEDIA_PLAYER_STATE_PLAYING
 	idle := esphomepb.MediaPlayerState_MEDIA_PLAYER_STATE_IDLE
@@ -162,11 +201,13 @@ func (sp *speaker) stop(s *session) {
 // stream is one stretch of music, from start to pause or stop, fanned out
 // to the HTTP responses playing it (usually one, the satellite's).
 type stream struct {
-	token string
+	token  string
+	joined chan struct{} // closed when the first listener joins
 
 	mu       sync.Mutex
 	children map[chan []byte]struct{}
 	closed   bool
+	joinOnce sync.Once
 }
 
 // streamBuffer is how many writes a listener may fall behind before it
@@ -174,7 +215,7 @@ type stream struct {
 const streamBuffer = 256
 
 func newStream() *stream {
-	return &stream{token: newID(), children: make(map[chan []byte]struct{})}
+	return &stream{token: newID(), joined: make(chan struct{}), children: make(map[chan []byte]struct{})}
 }
 
 // listen returns a channel of the stream's PCM from now on, closed when
@@ -187,6 +228,7 @@ func (st *stream) listen() (ch chan []byte, ok bool) {
 	}
 	ch = make(chan []byte, streamBuffer)
 	st.children[ch] = struct{}{}
+	st.joinOnce.Do(func() { close(st.joined) })
 	return ch, true
 }
 
@@ -225,6 +267,18 @@ func (st *stream) close() {
 // serve writes the stream to an HTTP response as a WAV of unknown length,
 // until the stream ends or the client goes away.
 func (st *stream) serve(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodHead { // asks, doesn't listen
+		st.mu.Lock()
+		closed := st.closed
+		st.mu.Unlock()
+		if closed {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "audio/wav")
+		w.Header().Set("Cache-Control", "no-store")
+		return
+	}
 	ch, ok := st.listen()
 	if !ok {
 		http.NotFound(w, r)
@@ -233,9 +287,6 @@ func (st *stream) serve(w http.ResponseWriter, r *http.Request) {
 	defer st.unlisten(ch)
 	w.Header().Set("Content-Type", "audio/wav")
 	w.Header().Set("Cache-Control", "no-store")
-	if r.Method == http.MethodHead {
-		return
-	}
 	flusher, _ := w.(http.Flusher)
 	if _, err := w.Write(streamingWAVHeader()); err != nil {
 		return
@@ -290,8 +341,11 @@ type Receiver func(ctx context.Context, name string, w io.Writer)
 // music skill plays there.
 func (h *Hub) SpotifyDevice() string {
 	s, err := h.target()
-	if err != nil || s.speaker == nil {
+	if err != nil {
 		return ""
 	}
-	return s.speaker.name
+	if sp := s.speakerOf(); sp != nil {
+		return sp.name
+	}
+	return ""
 }

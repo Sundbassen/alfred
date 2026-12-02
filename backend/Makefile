@@ -131,9 +131,10 @@ hub-run: build
 
 # Log in to Spotify once for the satellites' Spotify Connect receivers
 # (librespot, run by the hub): opens a browser for the login and caches it.
-# Stop it with Ctrl-C once it logs "Authenticated as".
+# Stop it with Ctrl-C once it logs "Authenticated as". On a headless hub,
+# forward the login's port first: ssh -L 5588:127.0.0.1:5588 <hub>.
 LIBRESPOT ?= $(or $(ALFRED_LIBRESPOT),librespot)
-LIBRESPOT_CACHE ?= $(or $(ALFRED_LIBRESPOT_CACHE),$(HOME)/.config/alfred/librespot)
+LIBRESPOT_CACHE ?= $(or $(ALFRED_LIBRESPOT_CACHE),$(or $(XDG_CONFIG_HOME),$(HOME)/.config)/alfred/librespot)
 librespot-login:
 	@command -v $(LIBRESPOT) >/dev/null || { echo "librespot not found: install it (e.g. pacman -S librespot) or set ALFRED_LIBRESPOT"; exit 1; }
 	mkdir -p $(LIBRESPOT_CACHE) && chmod 700 $(LIBRESPOT_CACHE)

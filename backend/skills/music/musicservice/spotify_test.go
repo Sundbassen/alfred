@@ -205,23 +205,41 @@ func TestDeviceNotAvailable(t *testing.T) {
 	}
 }
 
-func TestDeviceNamePerRequest(t *testing.T) {
-	// The hub names the satellite's receiver per request; "" falls back to
-	// the configured device.
-	api := &fakeAPI{t: t, devices: `{"devices":[{"id":"k1","name":"Alfred Kitchen"},{"id":"alfred1","name":"Alfred"}]}`}
+func TestCurrentDevice(t *testing.T) {
+	// The hub: music starts on the satellite that heard it (CurrentDevice,
+	// "" falling back to the configured device); pause and the rest go to
+	// whatever is playing (no device_id).
+	api := &fakeAPI{t: t, devices: `{"devices":[{"id":"k1","name":"Alfred Kitchen"},{"id":"alfred1","name":"Alfred"}]}`,
+		search: func(searchQuery) string {
+			return `{"tracks":{"items":[{"name":"So What","uri":"spotify:track:9","artists":[{"name":"Miles Davis","id":"md"}]}]}}`
+		}}
 	s := newTestSpotify(t, api)
 	name := "Alfred Kitchen"
-	s.deviceName = func() string { return name }
-	if err := s.Pause(context.Background(), music.Target{}); err != nil {
+	s.current = func() string { return name }
+	ctx := context.Background()
+	if _, err := s.Play(ctx, music.Target{}, "so what"); err != nil {
 		t.Fatal(err)
 	}
 	name = ""
-	if err := s.Pause(context.Background(), music.Target{}); err != nil {
+	if _, err := s.Play(ctx, music.Target{}, "so what"); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"PUT /me/player/pause?k1 ", "PUT /me/player/pause?alfred1 "}
+	for _, f := range []func(context.Context, music.Target) error{s.Pause, s.Resume, s.Next, s.Previous} {
+		if err := f(ctx, music.Target{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.SetShuffle(ctx, music.Target{}, true); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		`PUT /me/player/play?k1 {"uris":["spotify:track:9"]}`,
+		`PUT /me/player/play?alfred1 {"uris":["spotify:track:9"]}`,
+		"PUT /me/player/pause? ", "PUT /me/player/play? ", "POST /me/player/next? ", "POST /me/player/previous? ",
+		"PUT /me/player/shuffle?&state=true ",
+	}
 	if strings.Join(api.plays, "|") != strings.Join(want, "|") {
-		t.Errorf("plays = %q, want %q", api.plays, want)
+		t.Errorf("plays =\n%q\nwant\n%q", api.plays, want)
 	}
 }
 

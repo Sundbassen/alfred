@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"slices"
+	"strings"
 	"sync"
 
 	"gitlab.com/tozd/go/errors"
@@ -98,6 +99,9 @@ type pipeline struct {
 	transcriber voice.Transcriber
 	// receive runs Config.Receiver for the hub's lifetime, nil without one.
 	receive func(name string, w io.Writer)
+	// spawn runs a goroutine for the hub's lifetime (Run's context and
+	// WaitGroup).
+	spawn func(func(ctx context.Context))
 }
 
 // link is one satellite kept connected by esphome.Keep.
@@ -119,6 +123,7 @@ func (h *Hub) Run(ctx context.Context, assistant *app.Assistant, transcriber voi
 	go func() { errc <- h.media.serve() }()
 
 	var wg sync.WaitGroup
+	p.spawn = func(fn func(ctx context.Context)) { wg.Go(func() { fn(ctx) }) }
 	if h.cfg.Receiver != nil {
 		p.receive = func(name string, w io.Writer) {
 			wg.Go(func() { h.cfg.Receiver(ctx, name, w) })
@@ -267,10 +272,7 @@ func (h *Hub) serve(ctx context.Context, c *esphome.Conn, p pipeline, leave func
 		hub: h, conn: c, host: host, assistant: p.assistant, transcriber: p.transcriber, detector: detector,
 		logger: logger, entities: newEntities(c.Info), announced: make(chan bool, 1), done: make(chan struct{}),
 	}
-	if p.receive != nil {
-		s.speaker = h.speaker(c, mac, p.receive, logger)
-		defer s.speaker.detach(s)
-	}
+
 	// Connected before subscribing: once the satellite sees the
 	// subscription, announcements reach it.
 	h.mu.Lock()
@@ -284,6 +286,7 @@ func (h *Hub) serve(ctx context.Context, c *esphome.Conn, p pipeline, leave func
 		}
 		h.mu.Unlock()
 		close(s.done)
+		s.leaveSpeaker()
 		s.stopRun()
 	}()
 	if err := c.Send(&esphomepb.SubscribeVoiceAssistantRequest{
@@ -299,15 +302,22 @@ func (h *Hub) serve(ctx context.Context, c *esphome.Conn, p pipeline, leave func
 	if err := c.Send(&esphomepb.SubscribeStatesRequest{}); err != nil {
 		return err
 	}
-	if s.speaker != nil {
-		s.speaker.attach(s) // music already playing starts on it
+	if p.receive != nil {
+		// A Spotify Connect speaker once it has a media player to play on.
+		p.spawn(func(context.Context) {
+			if _, err := s.player(ctx); err != nil {
+				logger.Info("No music on this satellite: no media player", slog.String("error", err.Error()))
+				return
+			}
+			s.becomeSpeaker(h.speaker(c, mac, p, logger))
+		})
 	}
 	return s.loop(ctx)
 }
 
 // speaker returns the satellite's Spotify Connect speaker, starting its
 // receiver the first time the satellite connects.
-func (h *Hub) speaker(c *esphome.Conn, mac string, receive func(string, io.Writer), logger *slog.Logger) *speaker {
+func (h *Hub) speaker(c *esphome.Conn, mac string, p pipeline, logger *slog.Logger) *speaker {
 	id := mac
 	if id == "" {
 		id = c.Name
@@ -321,9 +331,16 @@ func (h *Hub) speaker(c *esphome.Conn, mac string, receive func(string, io.Write
 	if name == "" {
 		name = c.Name
 	}
-	sp := &speaker{hub: h, name: "Alfred " + name, logger: logger.With(slog.String("spotify_device", "Alfred "+name))}
+	name = "Alfred " + name
+	for _, other := range h.speakers {
+		if strings.EqualFold(other.name, name) { // two satellites of the same name
+			name += " " + id[max(0, len(id)-4):]
+			break
+		}
+	}
+	sp := &speaker{hub: h, name: name, spawn: p.spawn, logger: logger.With(slog.String("spotify_device", name))}
 	h.speakers[id] = sp
-	receive(sp.name, sp)
+	p.receive(sp.name, sp)
 	sp.logger.Info("Satellite is a Spotify Connect speaker")
 	return sp
 }

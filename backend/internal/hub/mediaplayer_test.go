@@ -98,12 +98,12 @@ func TestVolumeDeviceDoesntReport(t *testing.T) {
 	// moment the hub takes it as done.
 	h := start(t)
 	wantVolume(t, h.hub, 0.5, false)
-	start := time.Now()
+	began := time.Now()
 	h.device.Mute() // from now on nothing it sends arrives
 	if err := h.hub.SetMute(context.Background(), true); err != nil {
 		t.Fatal(err)
 	}
-	if took := time.Since(start); took < commandWait/2 || took > 3*commandWait {
+	if took := time.Since(began); took < commandWait/2 || took > 3*commandWait {
 		t.Errorf("SetMute took %v, want about %v (waiting for a report)", took, commandWait)
 	}
 	wantVolume(t, h.hub, 0.5, true)
@@ -113,13 +113,13 @@ func TestVolumeWithoutMediaPlayer(t *testing.T) {
 	d := esphometest.StartWith(t, esphometest.Options{Name: "kitchen", NoMediaPlayer: true})
 	h := runHub(t, Config{Satellites: []esphome.Config{{Address: d.Addr()}}})
 	wantSubscribed(t, d)
-	start := time.Now()
+	began := time.Now()
 	_, _, err := h.Volume(context.Background())
 	var spoken *assistant.SpokenError
 	if !errors.Is(err, fault.ErrNotFound) || !errors.As(err, &spoken) {
 		t.Errorf("Volume: %v, want a spoken ErrNotFound", err)
 	}
-	if time.Since(start) > 2*time.Second {
+	if time.Since(began) > 2*time.Second {
 		t.Error("Volume waited for a media player the satellite said it hasn't got")
 	}
 }
@@ -290,4 +290,27 @@ func TestVolumeZeroOnESPHome(t *testing.T) {
 		t.Errorf("louder from 0: device %+v, want 0.1 unmuted", p)
 	}
 	wantVolume(t, h.hub, 0.1, false)
+}
+
+func TestVolumeZeroWhileMutedOnLinuxVoiceAssistant(t *testing.T) {
+	// "Set the volume to 0" while muted: linux-voice-assistant reports
+	// "muted, 0", which is done at once, and unmuting leaves it at 0.
+	d := esphometest.StartWith(t, esphometest.Options{Name: "laptop", MuteZeroesVolume: true})
+	h := runHub(t, Config{Satellites: []esphome.Config{{Address: d.Addr()}}})
+	wantSubscribed(t, d)
+	ctx := context.Background()
+	if err := h.SetMute(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	if err := h.SetVolume(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(began); took > commandWait/2 {
+		t.Errorf("SetVolume(0) while muted took %v, want no wait for a report", took)
+	}
+	if err := h.SetMute(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	wantVolume(t, h, 0, false)
 }

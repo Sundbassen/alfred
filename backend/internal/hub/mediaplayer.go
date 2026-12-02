@@ -178,7 +178,7 @@ func (s *session) command(ctx context.Context, req *esphomepb.MediaPlayerCommand
 }
 
 // Volume, SetVolume and SetMute control the volume of a satellite's
-// speaker: the one that heard the latest command (with one satellite,
+// speaker: the one that last heard its wake word (with one satellite,
 // that one). The hub is the volume skill's Mixer in cmd/hub. (Per-room
 // targets through the request's context come with #64.)
 func (h *Hub) Volume(ctx context.Context) (level float64, muted bool, err error) {
@@ -201,7 +201,12 @@ func (h *Hub) SetVolume(ctx context.Context, level float64) error {
 	}
 	v := float32(min(max(level, 0), 1))
 	return s.command(ctx, &esphomepb.MediaPlayerCommandRequest{HasVolume: true, Volume: v},
-		func(p mediaPlayer) bool { return math.Abs(float64(p.volume-v)) < 0.01 },
+		func(p mediaPlayer) bool {
+			// Volume 0 while muted on a device that mutes by zeroing it
+			// reports "muted, 0", which keeps the volume from before.
+			zeroed := s.entities.muteZeroesVolume && v < 0.001 && p.muted
+			return zeroed || math.Abs(float64(p.volume-v)) < 0.01
+		},
 		func(p *mediaPlayer) { p.volume = v })
 }
 
@@ -221,7 +226,7 @@ func (h *Hub) SetMute(ctx context.Context, muted bool) error {
 }
 
 // target is the satellite a request without one of its own is for: the
-// one that heard the latest command, or the only one connected.
+// one that last heard its wake word, or the only one connected.
 func (h *Hub) target() (*session, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

@@ -448,12 +448,17 @@ func TestRepliesToFailures(t *testing.T) {
 		h := start(t)
 		h.stt.set(tc.text)
 		h.command(500)
+		said := false
 		for _, e := range h.events() {
 			if e.EventType == esphomepb.VoiceAssistantEvent_VOICE_ASSISTANT_TTS_START {
+				said = true
 				if got := data(e, "text"); got != tc.want {
 					t.Errorf("%q: reply %q, want %q", tc.text, got, tc.want)
 				}
 			}
+		}
+		if !said {
+			t.Errorf("%q: no reply", tc.text)
 		}
 	}
 }

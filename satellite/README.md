@@ -96,7 +96,9 @@ satellite gets a new address, the hub moves over to it.
   for `alfred`.
 
 **Volume:** "volume up", "mute" and the rest change the satellite's own speaker
-(its media player): the satellite that heard the command.
+(its media player): the satellite that last heard its wake word. With several
+satellites hearing at once, that's the one that woke last, until
+per-satellite sessions ([#64](https://github.com/Sundbassen/alfred/issues/64)).
 
 **For now:** timers ring on every connected satellite, and follow-up
 questions, "repeat that" and the list just used are shared by all satellites.

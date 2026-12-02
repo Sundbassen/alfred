@@ -55,7 +55,7 @@ type Hub struct {
 	mu       sync.Mutex
 	sessions map[*session]struct{}
 	macs     map[string]bool // MAC addresses of the connected satellites
-	// lastHeard is the connected satellite that heard the latest command.
+	// lastHeard is the connected satellite that last heard its wake word.
 	lastHeard *session
 }
 

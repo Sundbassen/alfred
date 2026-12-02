@@ -23,10 +23,11 @@ const (
 	commandWait = time.Second
 )
 
-// mediaPlayer is a satellite's media player entity (its speaker's volume),
-// as the device reports it.
+// mediaPlayer is a satellite's media player entity (its speaker: volume,
+// and whether it's playing music), as the device reports it.
 type mediaPlayer struct {
 	key    uint32
+	state  esphomepb.MediaPlayerState
 	volume float32 // 0–1
 	muted  bool
 }
@@ -77,7 +78,7 @@ func (e *entities) handle(msg any) {
 		e.mu.Lock()
 		p := e.player
 		if p != nil && p.key == m.Key {
-			p.muted = m.Muted
+			p.state, p.muted = m.State, m.Muted
 			// Muted at 0 on a device that mutes by zeroing the volume: the
 			// volume is still the one before, which unmuting restores.
 			if !e.muteZeroesVolume || !m.Muted || m.Volume != 0 {

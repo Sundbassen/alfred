@@ -100,6 +100,28 @@ satellite gets a new address, the hub moves over to it.
 satellites hearing at once, that's the one that woke last, until
 per-satellite sessions ([#64](https://github.com/Sundbassen/alfred/issues/64)).
 
+**Music:** an ESP32 satellite can't be a Spotify Connect receiver, so the hub
+is one for each satellite: it runs a [librespot](https://github.com/librespot-org/librespot)
+(MIT, unofficial, needs Spotify Premium) per satellite, named
+`Alfred <the satellite's friendly name>`, and streams what it plays to the
+satellite's media player. "Play some jazz" plays on the satellite that heard
+it, and the Spotify apps show each satellite as a speaker. Replies and timers
+duck the music (the satellite does that). Setup, once:
+
+```sh
+pacman -S librespot     # or set ALFRED_LIBRESPOT to its binary
+cd backend
+make librespot-login    # log in in the browser; Ctrl-C once it says "Authenticated as"
+```
+
+The login is cached in `~/.config/alfred/librespot` (`ALFRED_LIBRESPOT_CACHE`)
+and shared by all satellites: one household account. A Spotify account plays
+on one device at a time, so different music in two rooms at once needs two
+accounts. The music skill itself still needs its own login (`make
+spotify-login`, see the main README). Without librespot or its login, the hub
+logs that music on satellites is off and plays on `ALFRED_SPOTIFY_DEVICE`
+instead.
+
 **For now:** timers ring on every connected satellite, and follow-up
 questions, "repeat that" and the list just used are shared by all satellites.
 Per-satellite sessions are planned in

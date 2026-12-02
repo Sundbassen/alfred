@@ -3,6 +3,7 @@ package wiring
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -12,6 +13,8 @@ import (
 	"gitlab.com/tozd/go/errors"
 
 	"github.com/sundbassen/alfred/internal/esphome"
+	"github.com/sundbassen/alfred/internal/hub"
+	"github.com/sundbassen/alfred/internal/librespot"
 	"github.com/sundbassen/alfred/internal/platform/fault"
 )
 
@@ -30,6 +33,21 @@ type HubConfig struct {
 	// KeysFile holds the API encryption keys of discovered devices (see
 	// SatelliteKeys).
 	KeysFile string
+	// Librespot makes the satellites Spotify Connect speakers.
+	Librespot librespot.Config
+}
+
+// SatelliteMusic returns the hub's Receiver: librespot, one per satellite.
+// It's nil, with a log line, when librespot isn't installed or nobody has
+// logged in yet (make librespot-login): the hub then plays no music.
+func SatelliteMusic(cfg HubConfig, logger *slog.Logger) hub.Receiver {
+	if err := librespot.Check(cfg.Librespot); err != nil {
+		logger.Info("Music on satellites disabled: install librespot and run make librespot-login", slog.String("error", err.Error()))
+		return nil
+	}
+	lcfg := cfg.Librespot
+	lcfg.Logger = logger
+	return func(ctx context.Context, name string, w io.Writer) { librespot.Run(ctx, lcfg, name, w) }
 }
 
 // DefaultSatelliteKeysFile is ~/.config/alfred/satellites.json.

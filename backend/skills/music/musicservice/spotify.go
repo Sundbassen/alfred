@@ -43,14 +43,19 @@ type SpotifyConfig struct {
 	// Device is the Spotify Connect name of this speaker's receiver (e.g.
 	// spotifyd running with device_name "Alfred").
 	Device string
+	// DeviceName, if set, names the receiver per request instead (the hub:
+	// the receiver of the satellite that heard the command); "" falls back
+	// to Device.
+	DeviceName func() string
 }
 
 // Spotify is a music.Player backed by the Spotify Web API.
 type Spotify struct {
-	client  *http.Client
-	api     string
-	device  string
-	shuffle func(n int, swap func(i, j int))
+	client     *http.Client
+	api        string
+	device     string
+	deviceName func() string // optional, see SpotifyConfig.DeviceName
+	shuffle    func(n int, swap func(i, j int))
 }
 
 var _ music.Player = (*Spotify)(nil)
@@ -66,7 +71,9 @@ func NewSpotify(cfg SpotifyConfig) (*Spotify, error) {
 		return nil, err
 	}
 	src := oauth2.ReuseTokenSource(tok, newSavingTokenSource(SpotifyOAuth(cfg.ClientID), tok, cfg.TokenFile))
-	return newSpotify(oauth2.NewClient(context.Background(), src), spotifyAPI, cfg.Device), nil
+	s := newSpotify(oauth2.NewClient(context.Background(), src), spotifyAPI, cfg.Device)
+	s.deviceName = cfg.DeviceName
+	return s, nil
 }
 
 func newSpotify(client *http.Client, api, device string) *Spotify {
@@ -234,9 +241,15 @@ func (s *Spotify) playerCall(ctx context.Context, t music.Target, method, path s
 }
 
 // deviceID finds the Spotify Connect device to play on: the configured
-// device for this speaker, or the target's speaker name.
+// device for this speaker (or the one DeviceName names now), or the
+// target's speaker name.
 func (s *Spotify) deviceID(ctx context.Context, t music.Target) (string, error) {
 	name := s.device
+	if s.deviceName != nil {
+		if n := s.deviceName(); n != "" {
+			name = n
+		}
+	}
 	if t.Speaker != "" {
 		name = t.Speaker
 	}

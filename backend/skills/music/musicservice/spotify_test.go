@@ -205,6 +205,26 @@ func TestDeviceNotAvailable(t *testing.T) {
 	}
 }
 
+func TestDeviceNamePerRequest(t *testing.T) {
+	// The hub names the satellite's receiver per request; "" falls back to
+	// the configured device.
+	api := &fakeAPI{t: t, devices: `{"devices":[{"id":"k1","name":"Alfred Kitchen"},{"id":"alfred1","name":"Alfred"}]}`}
+	s := newTestSpotify(t, api)
+	name := "Alfred Kitchen"
+	s.deviceName = func() string { return name }
+	if err := s.Pause(context.Background(), music.Target{}); err != nil {
+		t.Fatal(err)
+	}
+	name = ""
+	if err := s.Pause(context.Background(), music.Target{}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"PUT /me/player/pause?k1 ", "PUT /me/player/pause?alfred1 "}
+	if strings.Join(api.plays, "|") != strings.Join(want, "|") {
+		t.Errorf("plays = %q, want %q", api.plays, want)
+	}
+}
+
 func TestHTTPErrorsBecomeCategories(t *testing.T) {
 	for status, want := range map[int]error{
 		401: fault.ErrUnauthorized, 403: fault.ErrPermission, 404: fault.ErrNotFound, 502: fault.ErrTemporary,

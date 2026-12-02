@@ -19,6 +19,7 @@ import (
 
 	"github.com/sundbassen/alfred/internal/assistant"
 	"github.com/sundbassen/alfred/internal/esphome"
+	"github.com/sundbassen/alfred/internal/librespot"
 	"github.com/sundbassen/alfred/internal/llm/ministral"
 	"github.com/sundbassen/alfred/internal/platform/fault"
 	"github.com/sundbassen/alfred/internal/store"
@@ -81,6 +82,8 @@ type IntentModelConfig struct {
 //	ALFRED_SATELLITE_NAMES     cmd/hub: limit discovery to these device names or friendly names, comma separated (default: any voice satellite)
 //	ALFRED_SATELLITE_KEYS      cmd/hub: API encryption keys of discovered satellites (default ~/.config/alfred/satellites.json, mode 0600)
 //	ALFRED_HUB_MEDIA_ADDR      cmd/hub: where satellites fetch reply audio from (default :7301)
+//	ALFRED_LIBRESPOT           cmd/hub: librespot binary, the satellites' Spotify Connect receivers (default: librespot on PATH; missing: no music on satellites)
+//	ALFRED_LIBRESPOT_CACHE     cmd/hub: librespot's login from make librespot-login (default ~/.config/alfred/librespot)
 //	ALFRED_LLAMA_SERVER        llama-server binary (default .deps/llama.cpp/build-server/bin/llama-server; set by make)
 //	ALFRED_INTENT_MODEL_FILE   local intent model (default models/llm/<Ministral GGUF>; missing: no model tier)
 //	ALFRED_INTENT_MODEL_THREADS  CPU threads for the model (default 4)
@@ -96,6 +99,10 @@ func ConfigFromEnv() Config {
 			Discovery:  !isOff(os.Getenv("ALFRED_SATELLITE_DISCOVERY")),
 			Names:      splitList(os.Getenv("ALFRED_SATELLITE_NAMES")),
 			KeysFile:   envOr("ALFRED_SATELLITE_KEYS", DefaultSatelliteKeysFile()),
+			Librespot: librespot.Config{
+				Binary:   envOr("ALFRED_LIBRESPOT", "librespot"),
+				CacheDir: envOr("ALFRED_LIBRESPOT_CACHE", librespot.DefaultCacheDir()),
+			},
 		},
 		Spotify: musicservice.SpotifyConfig{
 			ClientID:  os.Getenv("ALFRED_SPOTIFY_CLIENT_ID"),

@@ -168,7 +168,7 @@ Alfred logs in **once** with your own Spotify app (OAuth Authorization Code with
    # optional: ALFRED_SPOTIFY_DEVICE (default "Alfred"), ALFRED_SPOTIFY_TOKEN_FILE (default ~/.config/alfred/spotify-token.json)
    ```
 3. **Log in once:** `make spotify-login`, open the printed URL and approve. On a headless box, run it on a machine with a browser and copy the token file over.
-4. **Make the box a speaker:** run a Spotify Connect receiver named like `ALFRED_SPOTIFY_DEVICE`, e.g. [spotifyd](https://github.com/Spotifyd/spotifyd) (`pacman -S spotifyd`, `device_name = "Alfred"` in `~/.config/spotifyd/spotifyd.conf`). Any Connect receiver works (go-librespot, Spotify Soloist), since Alfred addresses it by name.
+4. **Make the box a speaker:** run a Spotify Connect receiver named like `ALFRED_SPOTIFY_DEVICE`, e.g. [spotifyd](https://github.com/Spotifyd/spotifyd) (`pacman -S spotifyd`, `device_name = "Alfred"` in `~/.config/spotifyd/spotifyd.conf`). Any Connect receiver works (go-librespot, Spotify Soloist), since Alfred addresses it by name. With the hub, each satellite gets its own receiver instead (see [satellite/README.md](satellite/README.md)).
 5. `make run`, then say "hey alfred, play daft punk".
 
 Without `ALFRED_SPOTIFY_CLIENT_ID`, or without a login, Alfred runs without the music skill and logs why. Spotify removed its recommendations API for new apps, so a "radio" is a mix of the named artists, not a discovery station.
@@ -218,6 +218,7 @@ Alfred downloads or builds these; none are included in the repository.
 | [Open-Meteo](https://open-meteo.com) | weather forecasts (API, nothing downloaded) | data: CC BY 4.0 ("Weather data by Open-Meteo.com") |
 | [Silero VAD](https://github.com/snakers4/silero-vad) | optional silence detector | MIT |
 | [miniaudio](https://miniaud.io/) via [malgo](https://github.com/gen2brain/malgo) | microphone | miniaudio: public domain / MIT-0; malgo: Unlicense |
+| [librespot](https://github.com/librespot-org/librespot) | the hub's Spotify Connect receivers for satellites (optional, installed separately, unofficial, needs Premium) | MIT |
 | [Piper](https://github.com/rhasspy/piper) | synthetic samples (training only) | GPL-3.0 (piper-tts), not distributed with Alfred |
 
 A wake word model you train yourself is shaped by its training data (openWakeWord's negative features, Piper voices), so check those licenses before redistributing one.

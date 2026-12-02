@@ -72,6 +72,7 @@ func run(vad string, verbose bool, logger *slog.Logger) error {
 	h, err := hub.New(hub.Config{
 		Satellites:  cfg.Hub.Satellites,
 		Discover:    wiring.SatelliteDiscovery(cfg.Hub, logger),
+		Receiver:    wiring.SatelliteMusic(cfg.Hub, logger),
 		Key:         keys,
 		MediaAddr:   cfg.Hub.MediaAddr,
 		Synthesizer: synth,
@@ -94,6 +95,11 @@ func run(vad string, verbose bool, logger *slog.Logger) error {
 		return err
 	}
 	defer model.Close()
+
+	// Music plays on the satellite that heard the command (its receiver),
+	// unless ALFRED_SPOTIFY_DEVICE names another device and the hub plays
+	// no music.
+	cfg.Spotify.DeviceName = h.SpotifyDevice
 
 	// Timers ring on the satellites (the hub is the clock's announcer), and
 	// the volume is theirs (the hub is the volume skill's mixer).

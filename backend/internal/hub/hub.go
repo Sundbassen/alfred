@@ -7,6 +7,7 @@ package hub
 
 import (
 	"context"
+	"io"
 	"log/slog"
 	"net"
 	"slices"
@@ -33,6 +34,11 @@ type Config struct {
 	// Key returns a discovered device's API encryption key, "" for none.
 	// An encrypted device without one is left out. nil: no keys.
 	Key func(esphome.Service) string
+	// Receiver, if set, makes each satellite a Spotify Connect speaker
+	// (see music.go): the hub runs one receiver per satellite, named
+	// "Alfred <the satellite's friendly name>", and streams what it plays
+	// to the satellite's media player.
+	Receiver Receiver
 	// MediaAddr is where the hub serves reply audio (default ":7301"). It
 	// must listen on the address satellites reach the hub at: reply URLs
 	// use the hub's address on each satellite connection with this port.
@@ -57,6 +63,7 @@ type Hub struct {
 	macs     map[string]bool // MAC addresses of the connected satellites
 	// lastHeard is the connected satellite that last heard its wake word.
 	lastHeard *session
+	speakers  map[string]*speaker // by MAC (name without one), for good
 }
 
 // New starts listening for media requests (Run serves them). Announce on
@@ -79,7 +86,8 @@ func New(cfg Config) (*Hub, error) {
 	if err != nil {
 		return nil, err
 	}
-	h := &Hub{cfg: cfg, media: m, logger: cfg.Logger, sessions: make(map[*session]struct{}), macs: make(map[string]bool)}
+	h := &Hub{cfg: cfg, media: m, logger: cfg.Logger, sessions: make(map[*session]struct{}), macs: make(map[string]bool),
+		speakers: make(map[string]*speaker)}
 	h.chime = m.put(sound.Chime(), true)
 	return h, nil
 }
@@ -88,6 +96,8 @@ func New(cfg Config) (*Hub, error) {
 type pipeline struct {
 	assistant   *app.Assistant
 	transcriber voice.Transcriber
+	// receive runs Config.Receiver for the hub's lifetime, nil without one.
+	receive func(name string, w io.Writer)
 }
 
 // link is one satellite kept connected by esphome.Keep.
@@ -109,6 +119,11 @@ func (h *Hub) Run(ctx context.Context, assistant *app.Assistant, transcriber voi
 	go func() { errc <- h.media.serve() }()
 
 	var wg sync.WaitGroup
+	if h.cfg.Receiver != nil {
+		p.receive = func(name string, w io.Writer) {
+			wg.Go(func() { h.cfg.Receiver(ctx, name, w) })
+		}
+	}
 	// keep keeps a satellite connected, once after (if set) is closed. Its
 	// link's done closes only once after has too, so done means "this link
 	// and every one before it have let go".
@@ -252,6 +267,10 @@ func (h *Hub) serve(ctx context.Context, c *esphome.Conn, p pipeline, leave func
 		hub: h, conn: c, host: host, assistant: p.assistant, transcriber: p.transcriber, detector: detector,
 		logger: logger, entities: newEntities(c.Info), announced: make(chan bool, 1), done: make(chan struct{}),
 	}
+	if p.receive != nil {
+		s.speaker = h.speaker(c, mac, p.receive, logger)
+		defer s.speaker.detach(s)
+	}
 	// Connected before subscribing: once the satellite sees the
 	// subscription, announcements reach it.
 	h.mu.Lock()
@@ -280,7 +299,33 @@ func (h *Hub) serve(ctx context.Context, c *esphome.Conn, p pipeline, leave func
 	if err := c.Send(&esphomepb.SubscribeStatesRequest{}); err != nil {
 		return err
 	}
+	if s.speaker != nil {
+		s.speaker.attach(s) // music already playing starts on it
+	}
 	return s.loop(ctx)
+}
+
+// speaker returns the satellite's Spotify Connect speaker, starting its
+// receiver the first time the satellite connects.
+func (h *Hub) speaker(c *esphome.Conn, mac string, receive func(string, io.Writer), logger *slog.Logger) *speaker {
+	id := mac
+	if id == "" {
+		id = c.Name
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if sp := h.speakers[id]; sp != nil {
+		return sp
+	}
+	name := c.Info.GetFriendlyName()
+	if name == "" {
+		name = c.Name
+	}
+	sp := &speaker{hub: h, name: "Alfred " + name, logger: logger.With(slog.String("spotify_device", "Alfred "+name))}
+	h.speakers[id] = sp
+	receive(sp.name, sp)
+	sp.logger.Info("Satellite is a Spotify Connect speaker")
+	return sp
 }
 
 // heard makes s the satellite requests without one of their own go to.

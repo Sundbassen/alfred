@@ -32,6 +32,7 @@ type session struct {
 	detector    voice.SilenceDetector
 	logger      *slog.Logger
 	entities    *entities // what the satellite reported: its media player
+	speaker     *speaker  // its Spotify Connect speaker; nil without music
 
 	mu  sync.Mutex
 	run *run // the pipeline run in progress, if any

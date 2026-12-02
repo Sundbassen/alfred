@@ -2,7 +2,7 @@
 // satellite over ESPHome's native API (internal/esphome), runs the voice
 // pipeline for what they hear (endpointing, speech-to-text, the assistant,
 // text-to-speech), and serves the replies' audio for them to play. It also
-// announces on them (ringing timers).
+// announces on them (ringing timers) and controls their speakers (volume).
 package hub
 
 import (
@@ -55,10 +55,13 @@ type Hub struct {
 	mu       sync.Mutex
 	sessions map[*session]struct{}
 	macs     map[string]bool // MAC addresses of the connected satellites
+	// lastHeard is the connected satellite that last heard its wake word.
+	lastHeard *session
 }
 
 // New starts listening for media requests (Run serves them). Announce on
-// the returned hub (it implements clock.Announcer) once Run is running.
+// the returned hub (it implements clock.Announcer), and change the volume
+// with it (volume.Mixer), once Run is running.
 func New(cfg Config) (*Hub, error) {
 	if cfg.MediaAddr == "" {
 		cfg.MediaAddr = ":7301"
@@ -247,7 +250,7 @@ func (h *Hub) serve(ctx context.Context, c *esphome.Conn, p pipeline, leave func
 	}
 	s := &session{
 		hub: h, conn: c, host: host, assistant: p.assistant, transcriber: p.transcriber, detector: detector,
-		logger: logger, announced: make(chan bool, 1), done: make(chan struct{}),
+		logger: logger, entities: newEntities(c.Info), announced: make(chan bool, 1), done: make(chan struct{}),
 	}
 	// Connected before subscribing: once the satellite sees the
 	// subscription, announcements reach it.
@@ -257,6 +260,9 @@ func (h *Hub) serve(ctx context.Context, c *esphome.Conn, p pipeline, leave func
 	defer func() {
 		h.mu.Lock()
 		delete(h.sessions, s)
+		if h.lastHeard == s {
+			h.lastHeard = nil
+		}
 		h.mu.Unlock()
 		close(s.done)
 		s.stopRun()
@@ -267,7 +273,23 @@ func (h *Hub) serve(ctx context.Context, c *esphome.Conn, p pipeline, leave func
 	}); err != nil {
 		return err
 	}
+	// Its entities and their states, for its media player (volume).
+	if err := c.Send(&esphomepb.ListEntitiesRequest{}); err != nil {
+		return err
+	}
+	if err := c.Send(&esphomepb.SubscribeStatesRequest{}); err != nil {
+		return err
+	}
 	return s.loop(ctx)
+}
+
+// heard makes s the satellite requests without one of their own go to.
+func (h *Hub) heard(s *session) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, ok := h.sessions[s]; ok {
+		h.lastHeard = s
+	}
 }
 
 // claim marks a satellite's MAC address connected; false if it already

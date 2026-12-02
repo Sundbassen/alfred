@@ -95,9 +95,10 @@ func run(vad string, verbose bool, logger *slog.Logger) error {
 	}
 	defer model.Close()
 
-	// Timers ring on the satellites: the hub is the clock's announcer.
+	// Timers ring on the satellites (the hub is the clock's announcer), and
+	// the volume is theirs (the hub is the volume skill's mixer).
 	router := assistant.NewRouter()
-	if err := wiring.RegisterSkills(ctx, router, cfg, wiring.Deps{Output: h, DB: db, Model: model}, logger); err != nil {
+	if err := wiring.RegisterSkills(ctx, router, cfg, wiring.Deps{Output: h, Mixer: h, DB: db, Model: model}, logger); err != nil {
 		return err
 	}
 	asst, err := wiring.NewAssistant(router, cfg, model, logger)

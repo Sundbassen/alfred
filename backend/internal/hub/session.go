@@ -11,6 +11,7 @@ import (
 
 	"github.com/sundbassen/alfred/internal/app"
 	"github.com/sundbassen/alfred/internal/assistant"
+	"github.com/sundbassen/alfred/internal/assistant/match"
 	"github.com/sundbassen/alfred/internal/esphome"
 	"github.com/sundbassen/alfred/internal/esphome/esphomepb"
 	"github.com/sundbassen/alfred/internal/platform/fault"
@@ -30,6 +31,7 @@ type session struct {
 	transcriber voice.Transcriber
 	detector    voice.SilenceDetector
 	logger      *slog.Logger
+	entities    *entities // what the satellite reported: its media player
 
 	mu  sync.Mutex
 	run *run // the pipeline run in progress, if any
@@ -85,6 +87,8 @@ func (s *session) loop(ctx context.Context) error {
 			case s.announced <- m.Success:
 			default:
 			}
+		case *esphomepb.ListEntitiesMediaPlayerResponse, *esphomepb.ListEntitiesDoneResponse, *esphomepb.MediaPlayerStateResponse:
+			s.entities.handle(m)
 		}
 	}
 }
@@ -98,6 +102,9 @@ func (s *session) startRun(ctx context.Context, req *esphomepb.VoiceAssistantReq
 	// Port 0: the audio comes over this API connection. The run becomes
 	// current only once the satellite has its answer (no audio comes
 	// before), so a failed send leaves no run that never finishes.
+	// It heard its wake word, whether or not the run starts: requests
+	// without a satellite of their own go to it.
+	s.hub.heard(s)
 	if err := s.conn.Send(&esphomepb.VoiceAssistantResponse{Port: 0}); err != nil {
 		cancel()
 		return
@@ -200,8 +207,9 @@ func (s *session) pipeline(ctx context.Context, r *run, conversationID string) {
 		return
 	}
 	answer, listen := "", false
+	var noMatch *match.NoMatchError
 	switch {
-	case errors.Is(err, fault.ErrNotFound):
+	case errors.As(err, &noMatch):
 		answer = app.NoMatchText
 	case err != nil:
 		s.logger.Error("Command failed", slog.String("error", err.Error()))

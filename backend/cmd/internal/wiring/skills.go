@@ -123,6 +123,9 @@ type Deps struct {
 	// Model is the local language model, for the answer skill; nil without
 	// one.
 	Model *Model
+	// Mixer, if set, is the volume skill's speaker (the hub: the
+	// satellites' media players) instead of this machine's PipeWire output.
+	Mixer volume.Mixer
 }
 
 // RegisterSkills constructs the skill providers and registers every skill
@@ -142,7 +145,12 @@ func RegisterSkills(ctx context.Context, r *assistant.Router, cfg Config, deps D
 	}
 	clock.Register(r, timers)
 
-	registerVolume(r, cfg.Volume, logger)
+	if deps.Mixer != nil {
+		volume.Register(r, deps.Mixer)
+		logger.Info("Volume skill enabled", slog.String("provider", "satellites"))
+	} else {
+		registerVolume(r, cfg.Volume, logger)
+	}
 
 	// Lists live in the local database until the cloud backend (#39).
 	lists.Register(r, listsstore.New(db))

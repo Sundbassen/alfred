@@ -121,7 +121,7 @@ The same model answers what no command covers: "what's 15 times 23", "how many g
 
 - "what time is it", "what's the date", "what day is it"
 - "never mind" (Alfred stays quiet), "repeat that", "what can you do"
-- "volume up", "quieter", "set the volume to 4", "mute", "unmute": the speaker's output (PipeWire's default sink, through `wpctl`), which covers Alfred's voice and the music together
+- "volume up", "quieter", "set the volume to 4", "mute", "unmute": the speaker's output (PipeWire's default sink, through `wpctl`), which covers Alfred's voice and the music together. With the hub, it's the satellite's speaker (see [satellite/README.md](satellite/README.md))
 
 ## Timers, alarms and reminders
 

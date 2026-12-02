@@ -1,9 +1,10 @@
-// Command hub is Alfred's hub for satellites (#54): it connects to the
-// satellites in ALFRED_SATELLITES over ESPHome's native API, answers what
+// Command hub is Alfred's hub for satellites (#54): it finds the satellites
+// on the local network over mDNS (and connects to those in
+// ALFRED_SATELLITES), talks to them over ESPHome's native API, answers what
 // they hear with the same skills and recognizers as cmd/alfred, and serves
 // the spoken replies for them to play. It has no microphone of its own.
 //
-//	ALFRED_SATELLITES=<satellite-ip>:6053 make hub-run
+//	make hub-run
 package main
 
 import (
@@ -19,6 +20,7 @@ import (
 	"github.com/sundbassen/alfred/cmd/internal/wiring"
 	"github.com/sundbassen/alfred/internal/app"
 	"github.com/sundbassen/alfred/internal/assistant"
+	"github.com/sundbassen/alfred/internal/esphome"
 	"github.com/sundbassen/alfred/internal/hub"
 	"github.com/sundbassen/alfred/internal/platform/logging"
 	"github.com/sundbassen/alfred/internal/store"
@@ -42,15 +44,25 @@ func main() {
 }
 
 // errNoSatellites is a usage error: exit code 2.
-var errNoSatellites = errors.Base("no satellites: set ALFRED_SATELLITES, e.g. 192.168.1.20:6053 (see satellite/README.md)")
+var errNoSatellites = errors.Base("no satellites: discovery is off (ALFRED_SATELLITE_DISCOVERY) and ALFRED_SATELLITES is empty (see satellite/README.md)")
 
 func run(vad string, verbose bool, logger *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	cfg := wiring.ConfigFromEnv()
-	if len(cfg.Hub.Satellites) == 0 {
+	if len(cfg.Hub.Satellites) == 0 && !cfg.Hub.Discovery {
 		return errors.WithStack(errNoSatellites)
+	}
+	// Keys for discovered satellites (configured ones carry their own).
+	var keys func(esphome.Service) string
+	if cfg.Hub.Discovery {
+		var n int
+		var err error
+		if keys, n, err = wiring.SatelliteKeys(cfg.Hub.KeysFile); err != nil {
+			return err
+		}
+		logger.Info("Satellite keys", slog.String("file", cfg.Hub.KeysFile), slog.Int("keys", n))
 	}
 
 	synth, err := espeak.New(espeak.Config{Logger: logger})
@@ -59,6 +71,8 @@ func run(vad string, verbose bool, logger *slog.Logger) error {
 	}
 	h, err := hub.New(hub.Config{
 		Satellites:  cfg.Hub.Satellites,
+		Discover:    wiring.SatelliteDiscovery(cfg.Hub, logger),
+		Key:         keys,
 		MediaAddr:   cfg.Hub.MediaAddr,
 		Synthesizer: synth,
 		NewSilenceDetector: func() (voice.SilenceDetector, error) {

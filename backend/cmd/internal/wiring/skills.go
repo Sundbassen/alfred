@@ -76,7 +76,10 @@ type IntentModelConfig struct {
 //	ALFRED_WEATHER_LATITUDE    the speaker's location for the weather, e.g. 55.6761 (unset: no weather skill)
 //	ALFRED_WEATHER_LONGITUDE   e.g. 12.5683
 //	ALFRED_WEATHER_PLACE       optional name said in weather answers, e.g. "Copenhagen"
-//	ALFRED_SATELLITES          cmd/hub: satellites to connect to, comma separated: host:port, or host:port#key for an encrypted device
+//	ALFRED_SATELLITES          cmd/hub: satellites to connect to besides the discovered ones, comma separated: host:port, or host:port#key for an encrypted device
+//	ALFRED_SATELLITE_DISCOVERY cmd/hub: find satellites on the local network over mDNS (default on; "off" disables)
+//	ALFRED_SATELLITE_NAMES     cmd/hub: limit discovery to these device names or friendly names, comma separated (default: any voice satellite)
+//	ALFRED_SATELLITE_KEYS      cmd/hub: API encryption keys of discovered satellites (default ~/.config/alfred/satellites.json, mode 0600)
 //	ALFRED_HUB_MEDIA_ADDR      cmd/hub: where satellites fetch reply audio from (default :7301)
 //	ALFRED_LLAMA_SERVER        llama-server binary (default .deps/llama.cpp/build-server/bin/llama-server; set by make)
 //	ALFRED_INTENT_MODEL_FILE   local intent model (default models/llm/<Ministral GGUF>; missing: no model tier)
@@ -90,6 +93,9 @@ func ConfigFromEnv() Config {
 		Hub: HubConfig{
 			Satellites: satellitesFromEnv(os.Getenv("ALFRED_SATELLITES")),
 			MediaAddr:  envOr("ALFRED_HUB_MEDIA_ADDR", ":7301"),
+			Discovery:  !isOff(os.Getenv("ALFRED_SATELLITE_DISCOVERY")),
+			Names:      splitList(os.Getenv("ALFRED_SATELLITE_NAMES")),
+			KeysFile:   envOr("ALFRED_SATELLITE_KEYS", DefaultSatelliteKeysFile()),
 		},
 		Spotify: musicservice.SpotifyConfig{
 			ClientID:  os.Getenv("ALFRED_SPOTIFY_CLIENT_ID"),
@@ -212,25 +218,35 @@ func envOr(key, def string) string {
 	return def
 }
 
-// HubConfig configures cmd/hub.
-type HubConfig struct {
-	Satellites []esphome.Config
-	MediaAddr  string
-}
-
 // satellitesFromEnv parses "host:port,host:port#key" (base64 keys contain
 // no commas or "#").
 func satellitesFromEnv(value string) []esphome.Config {
 	var sats []esphome.Config
-	for _, item := range strings.Split(value, ",") {
-		item = strings.TrimSpace(item)
-		if item == "" {
-			continue
-		}
+	for _, item := range splitList(value) {
 		addr, key, _ := strings.Cut(item, "#")
-		sats = append(sats, esphome.Config{Address: addr, Key: key, ClientInfo: "Alfred hub"})
+		sats = append(sats, esphome.Config{Address: addr, Key: key})
 	}
 	return sats
+}
+
+// splitList splits a comma-separated value, dropping empty items.
+func splitList(value string) []string {
+	var items []string
+	for _, item := range strings.Split(value, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			items = append(items, item)
+		}
+	}
+	return items
+}
+
+// isOff reports a switch turned off: "off", "0", "false" or "no".
+func isOff(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "off", "0", "false", "no":
+		return true
+	}
+	return false
 }
 
 // weatherFromEnv reads the weather location; nil unless both coordinates

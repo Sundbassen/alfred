@@ -244,6 +244,21 @@ func TestBadKeyIsNotRetried(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Keep kept retrying a key for a plaintext device")
 	}
+
+	// Nor a wrong key, or none for an encrypted device.
+	for _, k := range []string{otherKey, ""} {
+		done = make(chan struct{})
+		go func() {
+			defer close(done)
+			esphome.Keep(context.Background(), esphome.Config{Address: d.Addr(), Key: k, DialTimeout: time.Second},
+				slog.New(slog.DiscardHandler), func(context.Context, *esphome.Conn) error { return nil })
+		}()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("Keep kept retrying with key %q", k)
+		}
+	}
 }
 
 func TestDialCancelled(t *testing.T) {

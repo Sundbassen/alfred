@@ -213,6 +213,7 @@ Alfred downloads or builds these; none are included in the repository.
 | [sqlc](https://github.com/sqlc-dev/sqlc) | generates the database query code (development only) | MIT |
 | ESPHome API definition (`api.proto`) from [aioesphomeapi](https://github.com/esphome/aioesphomeapi) | the protocol between hub and satellites (vendored in `backend/proto/esphome`) | MIT |
 | [flynn/noise](https://github.com/flynn/noise) | Noise encryption for ESPHome connections | BSD-3-Clause |
+| [libp2p/zeroconf](https://github.com/libp2p/zeroconf), [miekg/dns](https://github.com/miekg/dns) | finding satellites on the local network (mDNS) | MIT, BSD-3-Clause |
 | [buf](https://github.com/bufbuild/buf), [protoc-gen-go](https://github.com/protocolbuffers/protobuf-go) | generate Go from the `.proto` files (development only) | Apache-2.0, BSD-3-Clause |
 | [Open-Meteo](https://open-meteo.com) | weather forecasts (API, nothing downloaded) | data: CC BY 4.0 ("Weather data by Open-Meteo.com") |
 | [Silero VAD](https://github.com/snakers4/silero-vad) | optional silence detector | MIT |

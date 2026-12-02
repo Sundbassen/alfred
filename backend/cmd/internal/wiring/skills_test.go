@@ -19,6 +19,7 @@ import (
 	"github.com/sundbassen/alfred/internal/store"
 	"github.com/sundbassen/alfred/internal/voice/tts"
 	"github.com/sundbassen/alfred/skills/music/musicservice"
+	"github.com/sundbassen/alfred/skills/volume"
 	"github.com/sundbassen/alfred/skills/volume/volumeservice"
 	"github.com/sundbassen/alfred/skills/weather/weatherservice"
 )
@@ -87,6 +88,25 @@ func TestVolumeNeedsWpctl(t *testing.T) {
 	}
 	if got := intents(t, Config{Volume: fakeWpctl(t)}); !got["volume_up"] {
 		t.Error("volume not registered with wpctl")
+	}
+}
+
+// fakeMixer is a speaker that's always at half volume.
+type fakeMixer struct{}
+
+func (fakeMixer) Volume(context.Context) (float64, bool, error) { return 0.5, false, nil }
+func (fakeMixer) SetVolume(context.Context, float64) error      { return nil }
+func (fakeMixer) SetMute(context.Context, bool) error           { return nil }
+
+func TestVolumeWithAMixer(t *testing.T) {
+	// The hub's satellites: the volume skill needs no wpctl.
+	r := assistant.NewRouter()
+	if err := RegisterSkills(context.Background(), r, Config{}, Deps{Output: testOutput(), DB: testDB(t), Mixer: fakeMixer{}}, slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := r.Dispatch(context.Background(), volume.Up{})
+	if err != nil || resp.Text != "Volume 5." {
+		t.Errorf("volume up = %q, %v; want Volume 5. from the mixer", resp.Text, err)
 	}
 }
 

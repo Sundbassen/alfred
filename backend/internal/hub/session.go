@@ -30,6 +30,7 @@ type session struct {
 	transcriber voice.Transcriber
 	detector    voice.SilenceDetector
 	logger      *slog.Logger
+	entities    *entities // what the satellite reported: its media player
 
 	mu  sync.Mutex
 	run *run // the pipeline run in progress, if any
@@ -85,6 +86,8 @@ func (s *session) loop(ctx context.Context) error {
 			case s.announced <- m.Success:
 			default:
 			}
+		case *esphomepb.ListEntitiesMediaPlayerResponse, *esphomepb.ListEntitiesDoneResponse, *esphomepb.MediaPlayerStateResponse:
+			s.entities.handle(m)
 		}
 	}
 }
@@ -105,6 +108,7 @@ func (s *session) startRun(ctx context.Context, req *esphomepb.VoiceAssistantReq
 	s.mu.Lock()
 	s.run = r
 	s.mu.Unlock()
+	s.hub.heard(s)
 	go func() {
 		defer close(r.done)
 		defer cancel()

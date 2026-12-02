@@ -1,6 +1,7 @@
 // Package esphometest is a fake ESPHome device for tests: it listens on a
-// local port, answers hello and device info like a real device, and hands
-// every other message to the test.
+// local port, answers hello and device info like a real device, has a
+// media player (listing it, reporting its state, following its commands),
+// and hands every message but hello, device info and pings to the test.
 package esphometest
 
 import (
@@ -23,6 +24,8 @@ type Device struct {
 	// NotVoice leaves the voice assistant out of its device info, like a
 	// smart plug.
 	NotVoice bool
+	// NoMediaPlayer leaves the media player out of its entities.
+	NoMediaPlayer bool
 
 	ln       net.Listener
 	mu       sync.Mutex
@@ -30,6 +33,72 @@ type Device struct {
 	conns    chan *esphome.Conn
 	current  *esphome.Conn
 	muted    atomic.Bool
+	player   Player // the media player's state, under mu
+}
+
+// MediaPlayerKey is the key of a device's media player entity.
+const MediaPlayerKey = 42
+
+// Player is the state of a device's media player.
+type Player struct {
+	State  esphomepb.MediaPlayerState
+	Volume float32
+	Muted  bool
+	URL    string // the media URL it was last told to play
+}
+
+// Player returns the media player's state.
+func (d *Device) Player() Player {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.player
+}
+
+// SetVolume changes the volume as if someone turned the device's dial,
+// reporting it to the client.
+func (d *Device) SetVolume(v float32) error {
+	d.mu.Lock()
+	d.player.Volume = v
+	d.mu.Unlock()
+	return d.Send(d.playerState())
+}
+
+func (d *Device) playerState() *esphomepb.MediaPlayerStateResponse {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return &esphomepb.MediaPlayerStateResponse{Key: MediaPlayerKey, State: d.player.State, Volume: d.player.Volume, Muted: d.player.Muted}
+}
+
+// mediaCommand applies a media player command like a device: it changes the
+// state and reports it.
+func (d *Device) mediaCommand(c *esphome.Conn, m *esphomepb.MediaPlayerCommandRequest) {
+	if d.NoMediaPlayer || m.Key != MediaPlayerKey {
+		return
+	}
+	d.mu.Lock()
+	p := &d.player
+	if m.HasVolume {
+		p.Volume = m.Volume
+	}
+	if m.HasMediaUrl {
+		p.URL, p.State = m.MediaUrl, esphomepb.MediaPlayerState_MEDIA_PLAYER_STATE_PLAYING
+	}
+	if m.HasCommand {
+		switch m.Command {
+		case esphomepb.MediaPlayerCommand_MEDIA_PLAYER_COMMAND_MUTE:
+			p.Muted = true
+		case esphomepb.MediaPlayerCommand_MEDIA_PLAYER_COMMAND_UNMUTE:
+			p.Muted = false
+		case esphomepb.MediaPlayerCommand_MEDIA_PLAYER_COMMAND_STOP:
+			p.State = esphomepb.MediaPlayerState_MEDIA_PLAYER_STATE_IDLE
+		case esphomepb.MediaPlayerCommand_MEDIA_PLAYER_COMMAND_PAUSE:
+			p.State = esphomepb.MediaPlayerState_MEDIA_PLAYER_STATE_PAUSED
+		case esphomepb.MediaPlayerCommand_MEDIA_PLAYER_COMMAND_PLAY:
+			p.State = esphomepb.MediaPlayerState_MEDIA_PLAYER_STATE_PLAYING
+		}
+	}
+	d.mu.Unlock()
+	_ = c.Send(d.playerState())
 }
 
 // Mute makes the device go quiet without closing anything, as if it
@@ -58,6 +127,8 @@ type Options struct {
 	Key      string // empty: plaintext
 	MAC      string // empty: DefaultMAC
 	NotVoice bool   // no voice assistant in its device info
+	// NoMediaPlayer leaves the media player out of its entities.
+	NoMediaPlayer bool
 }
 
 // Start listens on a free local port. The device is closed when the test
@@ -77,8 +148,9 @@ func StartWith(t testing.TB, opts Options) *Device {
 	if opts.MAC == "" {
 		opts.MAC = DefaultMAC
 	}
-	d := &Device{Name: opts.Name, Key: opts.Key, MAC: opts.MAC, NotVoice: opts.NotVoice,
-		ln: ln, received: make(chan proto.Message, 256), conns: make(chan *esphome.Conn, 4)}
+	d := &Device{Name: opts.Name, Key: opts.Key, MAC: opts.MAC, NotVoice: opts.NotVoice, NoMediaPlayer: opts.NoMediaPlayer,
+		ln: ln, received: make(chan proto.Message, 256), conns: make(chan *esphome.Conn, 4),
+		player: Player{State: esphomepb.MediaPlayerState_MEDIA_PLAYER_STATE_IDLE, Volume: 0.5}}
 	go d.serve()
 	t.Cleanup(func() { ln.Close() })
 	return d
@@ -157,6 +229,20 @@ func (d *Device) handle(nc net.Conn) {
 			case d.conns <- c:
 			default: // nobody is watching Connected; don't stall the device
 			}
+		case *esphomepb.ListEntitiesRequest:
+			if !d.NoMediaPlayer {
+				_ = c.Send(&esphomepb.ListEntitiesMediaPlayerResponse{ObjectId: "speaker", Key: MediaPlayerKey, Name: "Speaker", SupportsPause: true})
+			}
+			_ = c.Send(&esphomepb.ListEntitiesDoneResponse{})
+			d.received <- msg
+		case *esphomepb.SubscribeStatesRequest:
+			if !d.NoMediaPlayer {
+				_ = c.Send(d.playerState())
+			}
+			d.received <- msg
+		case *esphomepb.MediaPlayerCommandRequest:
+			d.mediaCommand(c, m)
+			d.received <- msg
 		default:
 			d.received <- msg
 		}

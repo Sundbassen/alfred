@@ -55,6 +55,8 @@ type Hub struct {
 	mu       sync.Mutex
 	sessions map[*session]struct{}
 	macs     map[string]bool // MAC addresses of the connected satellites
+	// lastHeard is the connected satellite that heard the latest command.
+	lastHeard *session
 }
 
 // New starts listening for media requests (Run serves them). Announce on
@@ -247,7 +249,7 @@ func (h *Hub) serve(ctx context.Context, c *esphome.Conn, p pipeline, leave func
 	}
 	s := &session{
 		hub: h, conn: c, host: host, assistant: p.assistant, transcriber: p.transcriber, detector: detector,
-		logger: logger, announced: make(chan bool, 1), done: make(chan struct{}),
+		logger: logger, entities: newEntities(), announced: make(chan bool, 1), done: make(chan struct{}),
 	}
 	// Connected before subscribing: once the satellite sees the
 	// subscription, announcements reach it.
@@ -257,6 +259,9 @@ func (h *Hub) serve(ctx context.Context, c *esphome.Conn, p pipeline, leave func
 	defer func() {
 		h.mu.Lock()
 		delete(h.sessions, s)
+		if h.lastHeard == s {
+			h.lastHeard = nil
+		}
 		h.mu.Unlock()
 		close(s.done)
 		s.stopRun()
@@ -267,7 +272,23 @@ func (h *Hub) serve(ctx context.Context, c *esphome.Conn, p pipeline, leave func
 	}); err != nil {
 		return err
 	}
+	// Its entities and their states, for its media player (volume).
+	if err := c.Send(&esphomepb.ListEntitiesRequest{}); err != nil {
+		return err
+	}
+	if err := c.Send(&esphomepb.SubscribeStatesRequest{}); err != nil {
+		return err
+	}
 	return s.loop(ctx)
+}
+
+// heard makes s the satellite requests without one of their own go to.
+func (h *Hub) heard(s *session) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, ok := h.sessions[s]; ok {
+		h.lastHeard = s
+	}
 }
 
 // claim marks a satellite's MAC address connected; false if it already

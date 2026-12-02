@@ -134,6 +134,12 @@ func startWith(t *testing.T, synth fakeSynth) *harness {
 	if m, ok := hs.next().(*esphomepb.SubscribeVoiceAssistantRequest); !ok || !m.Subscribe || m.Flags != 1 {
 		t.Fatalf("first message %+v, want a subscription with API audio", m)
 	}
+	if m, ok := hs.next().(*esphomepb.ListEntitiesRequest); !ok {
+		t.Fatalf("second message %T, want the entity list request", m)
+	}
+	if m, ok := hs.next().(*esphomepb.SubscribeStatesRequest); !ok {
+		t.Fatalf("third message %T, want the state subscription", m)
+	}
 	return hs
 }
 

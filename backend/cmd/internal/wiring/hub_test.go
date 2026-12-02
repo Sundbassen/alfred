@@ -55,6 +55,14 @@ func TestSatelliteKeys(t *testing.T) {
 		t.Errorf("a malformed key: %v, want ErrInvalidValue", err)
 	}
 
+	// Two entries for one device with different keys: refused.
+	if err := os.WriteFile(path, []byte(`{"kitchen": "`+byName+`", "Kitchen": "`+byMAC+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := SatelliteKeys(path); !errors.Is(err, fault.ErrInvalidValue) {
+		t.Errorf("two keys for one device: %v, want ErrInvalidValue", err)
+	}
+
 	// Not JSON.
 	if err := os.WriteFile(path, []byte("nope"), 0o600); err != nil {
 		t.Fatal(err)

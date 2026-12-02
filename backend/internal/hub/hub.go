@@ -118,7 +118,7 @@ func (h *Hub) Run(ctx context.Context, assistant *app.Assistant, transcriber voi
 				select {
 				case <-after:
 				case <-ctx.Done():
-					<-after // already stopped: it ends soon
+					<-after // after's link was stopped before this one was made: it ends soon
 					return
 				}
 			}

@@ -100,7 +100,11 @@ func SatelliteKeys(path string) (key func(esphome.Service) string, n int, err er
 		if err := esphome.CheckKey(key); err != nil {
 			return nil, 0, errors.WithMessagef(err, "satellite keys %s: %s", path, id)
 		}
-		keys[normalizeID(id)] = key
+		norm := normalizeID(id)
+		if other, ok := keys[norm]; ok && other != key {
+			return nil, 0, errors.WithMessagef(fault.ErrInvalidValue, "satellite keys %s: %s and another entry name the same device with different keys", path, id)
+		}
+		keys[norm] = key
 	}
 	return func(s esphome.Service) string {
 		if s.MAC != "" {
@@ -109,7 +113,7 @@ func SatelliteKeys(path string) (key func(esphome.Service) string, n int, err er
 			}
 		}
 		return keys[strings.ToLower(s.Name)]
-	}, len(raw), nil
+	}, len(keys), nil
 }
 
 // normalizeID writes a MAC address like esphome.NormalizeMAC and a device

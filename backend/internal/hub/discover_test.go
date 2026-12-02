@@ -291,4 +291,27 @@ func TestMovedToAnAddressWithoutKey(t *testing.T) {
 	moved.Address, moved.Addresses, moved.Encrypted = "127.0.0.1:1", nil, true
 	disc <- moved
 	wantSatellites(t, h, 0)
+
+	// Back at an address it can be reached at: connected again, after the
+	// link let go.
+	disc <- found(d)
+	wantSubscribed(t, d)
+	wantSatellites(t, h, 1)
+}
+
+func TestQuickMoves(t *testing.T) {
+	// Three addresses in quick succession for one satellite: the last one
+	// ends up connected, once.
+	before := esphometest.StartWith(t, esphometest.Options{Name: "kitchen"})
+	after := esphometest.StartWith(t, esphometest.Options{Name: "kitchen"})
+	disc := make(fakeDiscovery)
+	h := runHub(t, Config{Discover: disc.discover})
+	disc <- found(before)
+	wantSubscribed(t, before)
+	dead := found(before)
+	dead.Address, dead.Addresses = "127.0.0.1:1", nil
+	disc <- dead
+	disc <- found(after)
+	wantSubscribed(t, after)
+	wantSatellites(t, h, 1)
 }

@@ -89,7 +89,7 @@ satellite gets a new address, the hub moves over to it.
   **Known gap:** if it then moves to a new address, the hub can lose it until
   restarted; prefer discovery alone. A proper way for the hub and satellites to
   find each other is [#65](https://github.com/Sundbassen/alfred/issues/65).
-- `ALFRED_HUB_MEDIA_ADDR`: where satellites fetch replies from (default
+- `ALFRED_HUB_MEDIA_ADDR`: where satellites fetch replies and music from (default
   `:7301`). The hub gives each satellite URLs with the address it reached the
   satellite from, so satellites must be able to reach this port.
 - The other settings (database, local model, Spotify, weather) are the same as
@@ -99,6 +99,35 @@ satellite gets a new address, the hub moves over to it.
 (its media player): the satellite that last heard its wake word. With several
 satellites hearing at once, that's the one that woke last, until
 per-satellite sessions ([#64](https://github.com/Sundbassen/alfred/issues/64)).
+
+**Music:** an ESP32 satellite can't be a Spotify Connect receiver, so the hub
+is one for each satellite: it runs a [librespot](https://github.com/librespot-org/librespot)
+(MIT, unofficial, needs Spotify Premium) per satellite, named
+`Alfred <the satellite's friendly name>`, and streams what it plays to the
+satellite's media player. "Play some jazz" plays on the satellite that heard
+it; "pause", "next" and the rest go to whatever is playing, wherever you say
+them. The Spotify apps show each satellite as a speaker. A satellite without a
+media player gets no receiver. Replies and timers duck the music (the
+satellite does that). Setup, once:
+
+```sh
+pacman -S librespot     # or set ALFRED_LIBRESPOT to its binary
+cd backend
+make librespot-login    # log in in the browser; Ctrl-C once it says "Authenticated as"
+```
+
+On a headless hub, the login's browser page redirects to port 5588 on the
+hub: connect with `ssh -L 5588:127.0.0.1:5588 <hub>` and open the printed URL
+on your own machine, or log in on a machine with a browser and copy its
+`credentials.json` to the hub.
+
+The login is cached in `~/.config/alfred/librespot` (`ALFRED_LIBRESPOT_CACHE`)
+and shared by all satellites (each receiver runs with its own copy): one
+household account. A Spotify account plays on one device at a time, so
+different music in two rooms at once needs two accounts. The music skill itself still needs its own login (`make
+spotify-login`, see the main README). Without librespot or its login, the hub
+logs that music on satellites is off and plays on `ALFRED_SPOTIFY_DEVICE`
+instead.
 
 **For now:** timers ring on every connected satellite, and follow-up
 questions, "repeat that" and the list just used are shared by all satellites.

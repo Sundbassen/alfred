@@ -47,7 +47,9 @@ func main() {
 var errNoSatellites = errors.Base("no satellites: discovery is off (ALFRED_SATELLITE_DISCOVERY) and ALFRED_SATELLITES is empty (see satellite/README.md)")
 
 func run(vad string, verbose bool, logger *slog.Logger) error {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	// SIGHUP too (a closed terminal, a dropped ssh): the receivers run in
+	// their own process groups and only stop when the hub stops them.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 
 	cfg := wiring.ConfigFromEnv()
@@ -72,6 +74,7 @@ func run(vad string, verbose bool, logger *slog.Logger) error {
 	h, err := hub.New(hub.Config{
 		Satellites:  cfg.Hub.Satellites,
 		Discover:    wiring.SatelliteDiscovery(cfg.Hub, logger),
+		Receiver:    wiring.SatelliteMusic(cfg.Hub, logger),
 		Key:         keys,
 		MediaAddr:   cfg.Hub.MediaAddr,
 		Synthesizer: synth,
@@ -94,6 +97,11 @@ func run(vad string, verbose bool, logger *slog.Logger) error {
 		return err
 	}
 	defer model.Close()
+
+	// "Play …" starts music on the receiver of the satellite that heard it;
+	// ALFRED_SPOTIFY_DEVICE applies when there's none (no receivers, or no
+	// satellite to target). Pause, next and the rest go to whatever plays.
+	cfg.Spotify.CurrentDevice = h.SpotifyDevice
 
 	// Timers ring on the satellites (the hub is the clock's announcer), and
 	// the volume is theirs (the hub is the volume skill's mixer).

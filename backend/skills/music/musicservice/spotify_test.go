@@ -205,6 +205,64 @@ func TestDeviceNotAvailable(t *testing.T) {
 	}
 }
 
+func TestCurrentDevice(t *testing.T) {
+	// The hub: music starts on the satellite that heard it (CurrentDevice,
+	// "" falling back to the configured device); pause and the rest go to
+	// whatever is playing (no device_id).
+	api := &fakeAPI{t: t, devices: `{"devices":[{"id":"k1","name":"Alfred Kitchen"},{"id":"alfred1","name":"Alfred"}]}`,
+		search: func(searchQuery) string {
+			return `{"tracks":{"items":[{"name":"So What","uri":"spotify:track:9","artists":[{"name":"Miles Davis","id":"md"}]}]}}`
+		}}
+	s := newTestSpotify(t, api)
+	name := "Alfred Kitchen"
+	s.current = func() string { return name }
+	ctx := context.Background()
+	if _, err := s.Play(ctx, music.Target{}, "so what"); err != nil {
+		t.Fatal(err)
+	}
+	name = ""
+	if _, err := s.Play(ctx, music.Target{}, "so what"); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []func(context.Context, music.Target) error{s.Pause, s.Resume, s.Next, s.Previous} {
+		if err := f(ctx, music.Target{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.SetShuffle(ctx, music.Target{}, true); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		`PUT /me/player/play?k1 {"uris":["spotify:track:9"]}`,
+		`PUT /me/player/play?alfred1 {"uris":["spotify:track:9"]}`,
+		"PUT /me/player/pause? ", "PUT /me/player/play? ", "POST /me/player/next? ", "POST /me/player/previous? ",
+		"PUT /me/player/shuffle?&state=true ",
+	}
+	if strings.Join(api.plays, "|") != strings.Join(want, "|") {
+		t.Errorf("plays =\n%q\nwant\n%q", api.plays, want)
+	}
+}
+
+func TestNamedSpeakerWinsOverCurrentDevice(t *testing.T) {
+	api := &fakeAPI{t: t, devices: `{"devices":[{"id":"k1","name":"Alfred Kitchen"},{"id":"b1","name":"Alfred Bedroom"}]}`,
+		search: func(searchQuery) string {
+			return `{"tracks":{"items":[{"name":"So What","uri":"spotify:track:9","artists":[{"name":"Miles Davis","id":"md"}]}]}}`
+		}}
+	s := newTestSpotify(t, api)
+	s.current = func() string { return "Alfred Kitchen" }
+	bedroom := music.Target{Speaker: "Alfred Bedroom"}
+	if _, err := s.Play(context.Background(), bedroom, "so what"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Pause(context.Background(), bedroom); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{`PUT /me/player/play?b1 {"uris":["spotify:track:9"]}`, "PUT /me/player/pause?b1 "}
+	if strings.Join(api.plays, "|") != strings.Join(want, "|") {
+		t.Errorf("plays = %q, want %q", api.plays, want)
+	}
+}
+
 func TestHTTPErrorsBecomeCategories(t *testing.T) {
 	for status, want := range map[int]error{
 		401: fault.ErrUnauthorized, 403: fault.ErrPermission, 404: fault.ErrNotFound, 502: fault.ErrTemporary,

@@ -1,4 +1,4 @@
-.PHONY: build all install clean prereqs run hub-run review replay wakestats test vet layers spotify-login sqlc sqlc-diff proto proto-diff
+.PHONY: build all install clean prereqs run hub-run librespot-login review replay wakestats test vet layers spotify-login sqlc sqlc-diff proto proto-diff
 
 # Native dependencies live in a project-local, gitignored directory (not
 # /tmp, which is wiped on reboot). Override with make install DEPS_DIR=...
@@ -128,6 +128,18 @@ build:
 # (see satellite/README.md). V=1 adds debug logs.
 hub-run: build
 	./hub $(if $(V),-v)
+
+# Log in to Spotify once for the satellites' Spotify Connect receivers
+# (librespot, run by the hub): opens a browser for the login and caches it.
+# Stop it with Ctrl-C once it logs "Authenticated as". On a headless hub,
+# forward the login's port first: ssh -L 5588:127.0.0.1:5588 <hub>.
+LIBRESPOT ?= $(or $(ALFRED_LIBRESPOT),librespot)
+LIBRESPOT_CACHE ?= $(or $(ALFRED_LIBRESPOT_CACHE),$(or $(XDG_CONFIG_HOME),$(HOME)/.config)/alfred/librespot)
+librespot-login:
+	@command -v $(LIBRESPOT) >/dev/null || { echo "librespot not found: install it (e.g. pacman -S librespot) or set ALFRED_LIBRESPOT"; exit 1; }
+	mkdir -p $(LIBRESPOT_CACHE) && chmod 700 $(LIBRESPOT_CACHE)
+	@echo "Log in in the browser, then stop this with Ctrl-C once it says \"Authenticated as\"."
+	$(LIBRESPOT) --name "Alfred login" --enable-oauth --system-cache $(LIBRESPOT_CACHE) --disable-audio-cache --disable-discovery --backend pipe --device /dev/null
 
 # Build and run. SAVE=1 saves wake word clips, near misses and commands to
 # .recordings/{wakeword,commands} (review wake word clips with make review).

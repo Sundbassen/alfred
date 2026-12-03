@@ -7,9 +7,9 @@ backend/ (#3), for the on-device model.
 
 It detects like ESPHome's micro_wake_word: the model's probabilities are
 averaged over the manifest's sliding_window_size, a detection is an average
-above the cutoff, and after one the detector waits until about a second's
-worth of probabilities were below the cutoff (not necessarily in a row)
-before it can detect again. Each wake word clip gets a second of silence at
+above the cutoff, and after one the detector waits until the probability
+was below the cutoff for 100 feature slices, a second (not necessarily in a
+row), before it can detect again. Each wake word clip gets a second of silence at
 the end: the model fires a moment after the word, and saved clips end with
 it.
 
@@ -44,25 +44,32 @@ def load(path: Path) -> np.ndarray:
     return np.clip(audio * 32767, -32768, 32767).astype(np.int16)
 
 
-def detections(probabilities, window: int, cutoff: float, cooldown: int) -> int:
+# ESPHome's MIN_SLICES_BEFORE_DETECTION (streaming_model.h).
+COOLDOWN_SLICES = 100
+
+
+def detections(probabilities, window: int, cutoff: float, stride: int) -> int:
     """How many times ESPHome would detect the wake word
-    (streaming_model.cpp): after a detection the window is zeroed and the
-    detector waits until cooldown probabilities were below the cutoff,
-    counting up only on those (an above-cutoff one doesn't reset it); the
-    window keeps filling meanwhile."""
-    count, quiet = 0, cooldown
+    (streaming_model.cpp). The model gives one probability per stride feature
+    slices. After a detection the window is zeroed and the detector waits
+    COOLDOWN_SLICES slices in which the latest probability (0 right after the
+    detection) was below the cutoff; an above-cutoff one doesn't reset the
+    count, and the window keeps filling meanwhile."""
+    count, ignore = 0, 0  # ignore < 0: slices still to wait
     recent = deque([0.0] * window, maxlen=window)
     for p in probabilities:
-        p = float(p)
-        recent.append(p)
-        if quiet < cooldown:
-            if p < cutoff:
-                quiet += 1
-            continue
-        if sum(recent) > cutoff * window:
+        latest = float(p)
+        recent.append(latest)
+        # The slice that produced p is counted before the detection check.
+        if latest < cutoff:
+            ignore = min(ignore + 1, 0)
+        if ignore >= 0 and sum(recent) > cutoff * window:
             count += 1
             recent.extend([0.0] * window)
-            quiet = 0
+            latest, ignore = 0.0, -COOLDOWN_SLICES
+        # The stride - 1 slices until the next probability.
+        if latest < cutoff:
+            ignore = min(ignore + stride - 1, 0)
     return count
 
 
@@ -86,8 +93,6 @@ def main() -> None:
     tflite = str(manifest_path.parent / manifest["model"])
     window = micro["sliding_window_size"]
     stride = Model(tflite).stride  # feature slices per probability
-    # ESPHome waits 100 feature slices (of feature_step_size ms) below the cutoff.
-    cooldown = -(-100 // stride)
 
     def predict(audio: np.ndarray):
         # A fresh model per clip: its streaming state would carry over.
@@ -106,8 +111,8 @@ def main() -> None:
           f"{len(negatives)} other clips ({hours * 60:.1f} min); manifest cutoff {micro['probability_cutoff']}")
     print(f"{'cutoff':>7}  {'detected':>9}  {'false triggers':>14}  {'per hour':>9}")
     for cutoff in CUTOFFS:
-        detected = sum(detections(pr, window, cutoff, cooldown) > 0 for pr in positives)
-        false = sum(detections(pr, window, cutoff, cooldown) for pr in negatives)
+        detected = sum(detections(pr, window, cutoff, stride) > 0 for pr in positives)
+        false = sum(detections(pr, window, cutoff, stride) for pr in negatives)
         rate = f"{detected / len(positives):.0%}" if positives else "-"
         per_hour = f"{false / hours:.1f}" if hours else "-"
         print(f"{cutoff:>7}  {rate:>9}  {false:>14}  {per_hour:>9}")

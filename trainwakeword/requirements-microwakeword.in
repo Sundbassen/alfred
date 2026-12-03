@@ -18,4 +18,5 @@ tensorboard
 huggingface_hub
 pyarrow
 mmap_ninja
+numpy
 tensorflow

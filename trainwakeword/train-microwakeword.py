@@ -6,7 +6,8 @@ ESP32 satellites (the Home Assistant Voice Preview Edition) running ESPHome.
 A scripted version of microWakeWord's training notebook
 (github.com/kahrendt/microWakeWord, Apache-2.0), in stages. Each stage
 builds into a temporary directory and renames it when complete, so an
-interrupted run resumes where it stopped:
+interrupted run resumes at the stage where it stopped (an interrupted
+training starts over):
 
   1. samples:   synthetic "hey alfred" clips with piper-sample-generator
                 (run with the openWakeWord training venv's python), plus your
@@ -236,7 +237,7 @@ def stage_augment(work: Path, args) -> dict:
         shutil.rmtree(work / "downloads" / "fma")
         zf.unlink()
 
-    backgrounds = [build(work / "audioset_16k", audioset), build(work / "fma_16k", fma)]
+    backgrounds = [build(work / "audioset_16k", audioset, {"shards": AUDIOSET_SHARDS}), build(work / "fma_16k", fma)]
     return {"impulses": [str(impulses)], "backgrounds": [str(b) for b in backgrounds]}
 
 
@@ -247,27 +248,33 @@ def stage_features(work: Path, samples: tuple, aug: dict, args) -> list:
     from microwakeword.audio.clips import Clips
     from microwakeword.audio.spectrograms import SpectrogramGeneration
 
-    augmenter = Augmentation(
-        augmentation_duration_s=3.2,
-        augmentation_probabilities={
-            "SevenBandParametricEQ": 0.1, "TanhDistortion": 0.1, "PitchShift": 0.1, "BandStopFilter": 0.1,
-            "AddColorNoise": 0.1, "AddBackgroundNoise": 0.75, "Gain": 1.0, "RIR": 0.5,
+    # Part of the features' stamps: a change here builds them again.
+    settings = {
+        "augmentation": {
+            "augmentation_duration_s": 3.2,
+            "augmentation_probabilities": {
+                "SevenBandParametricEQ": 0.1, "TanhDistortion": 0.1, "PitchShift": 0.1, "BandStopFilter": 0.1,
+                "AddColorNoise": 0.1, "AddBackgroundNoise": 0.75, "Gain": 1.0, "RIR": 0.5,
+            },
+            "background_min_snr_db": -5, "background_max_snr_db": 10,
+            "min_jitter_s": 0.195, "max_jitter_s": 0.205,
         },
-        impulse_paths=aug["impulses"],
-        background_paths=aug["backgrounds"],
-        background_min_snr_db=-5, background_max_snr_db=10,
-        min_jitter_s=0.195, max_jitter_s=0.205,
-    )
+        "clips": {"random_split_seed": 10, "split_count": 0.1},
+        # (directory, split, repeat, slide_frames)
+        "splits": [("training", "train", 2, 10), ("validation", "validation", 1, 10), ("testing", "test", 1, 1)],
+        "step_ms": 10,
+    }
+    augmenter = Augmentation(impulse_paths=aug["impulses"], background_paths=aug["backgrounds"],
+                             **settings["augmentation"])
 
     def spectrograms(clips_dir: Path, name: str):
         def make(out: Path) -> None:
             log.info("Generating spectrograms of %s", clips_dir)
             clips = Clips(input_directory=str(clips_dir), file_pattern="*.wav", max_clip_duration_s=None,
-                          remove_silence=False, random_split_seed=10, split_count=0.1)
-            for split, split_name, repeat, slide in [("training", "train", 2, 10),
-                                                     ("validation", "validation", 1, 10),
-                                                     ("testing", "test", 1, 1)]:
-                gen = SpectrogramGeneration(clips=clips, augmenter=augmenter, slide_frames=slide, step_ms=10)
+                          remove_silence=False, **settings["clips"])
+            for split, split_name, repeat, slide in settings["splits"]:
+                gen = SpectrogramGeneration(clips=clips, augmenter=augmenter, slide_frames=slide,
+                                            step_ms=settings["step_ms"])
                 (out / split).mkdir()  # mmap_ninja makes only the last directory
                 RaggedMmap.from_generator(out_dir=str(out / split / f"{name}_mmap"),
                                           sample_generator=gen.spectrogram_generator(split=split_name, repeat=repeat),
@@ -277,9 +284,9 @@ def stage_features(work: Path, samples: tuple, aug: dict, args) -> list:
     synthetic, custom = samples
 
     def features_of(clips_dir: Path, target: str, name: str) -> str:
-        # Rebuilt when the clips (or the augmentation) changed.
+        # Rebuilt when the clips, the augmentation data or the settings changed.
         inputs = {"clips": (clips_dir / ".inputs").read_text() if (clips_dir / ".inputs").exists() else str(clips_dir),
-                  "augmentation": aug}
+                  "augmentation": aug, "settings": settings}
         return str(build(work / target, spectrograms(clips_dir, name), inputs))
 
     features = [{"features_dir": features_of(synthetic, "features_positive", "wakeword"),
@@ -302,7 +309,7 @@ def stage_features(work: Path, samples: tuple, aug: dict, args) -> list:
         else:
             log.info("Only %d of your negatives at %s: at least %d are needed to use them", len(wavs(clips16)),
                      args.custom_negatives, MIN_CLIPS)
-    if args.smoke and len(features) == 1:
+    if args.smoke and not any(not f["truth"] for f in features):
         # Some negative set is needed: the synthetic noise.
         noise = Path(aug["backgrounds"][0])
         features.append({"features_dir": features_of(noise, "features_noise_negative", "negative"),
@@ -315,7 +322,7 @@ def stage_negatives(work: Path, args) -> list:
     """microWakeWord's pre-generated negative spectrograms."""
     if args.smoke:
         return []
-    out = work / "negative_datasets"
+    dirs = {}
     for name in NEGATIVE_SETS:
         def extract(tmp: Path, name=name) -> None:
             zf = hf_download(NEGATIVES_REPO, f"{name}.zip", work / "downloads")
@@ -323,14 +330,11 @@ def stage_negatives(work: Path, args) -> list:
                 z.extractall(tmp)  # its top-level folder is the set's name
             zf.unlink()
 
-        part = build(out.with_name(f"negative_{name}"), extract)
-        out.mkdir(exist_ok=True)
-        if not (out / name).exists():
-            (part / name).rename(out / name)
+        dirs[name] = str(build(work / f"negative_{name}", extract) / name)
     weights = {"speech": 10.0, "dinner_party": 10.0, "no_speech": 5.0}
-    sets = [{"features_dir": str(out / n), "sampling_weight": w, "penalty_weight": 1.0, "truth": False,
+    sets = [{"features_dir": dirs[n], "sampling_weight": w, "penalty_weight": 1.0, "truth": False,
              "truncation_strategy": "random", "type": "mmap"} for n, w in weights.items()]
-    sets.append({"features_dir": str(out / "dinner_party_eval"), "sampling_weight": 0.0, "penalty_weight": 1.0,
+    sets.append({"features_dir": dirs["dinner_party_eval"], "sampling_weight": 0.0, "penalty_weight": 1.0,
                  "truth": False, "truncation_strategy": "split", "type": "mmap"})  # validation and testing only
     return sets
 
@@ -375,14 +379,21 @@ def stage_train(work: Path, features: list, args) -> Path:
         log.info("Using the trained model in %s (--retrain trains again)", train_dir)
         return model
     if train_dir.exists():
-        # microWakeWord would resume from its last checkpoint: start over.
-        log.info("Training from scratch%s", "" if args.retrain else ": the features or settings changed")
+        # microWakeWord would resume from its last checkpoint, made with
+        # whatever features and settings it had: start over.
+        if args.retrain:
+            why = ""
+        elif trained is None:
+            why = ": the last training didn't finish"
+        else:
+            why = ": the features or settings changed"
+        log.info("Training from scratch%s", why)
         shutil.rmtree(train_dir)
     log_gpus()
     cfg = work / "training_parameters.yaml"
     cfg.write_text(yaml.dump(config))
     run([sys.executable, "-m", "microwakeword.model_train_eval",
-         "--training_config", cfg, "--train", 1, "--restore_checkpoint", 1,
+         "--training_config", cfg, "--train", 1, "--restore_checkpoint", 0,
          "--test_tf_nonstreaming", 0, "--test_tflite_nonstreaming", 0, "--test_tflite_nonstreaming_quantized", 0,
          "--test_tflite_streaming", 0, "--test_tflite_streaming_quantized", 1,
          "--use_weights", "best_weights",

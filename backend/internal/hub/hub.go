@@ -2,7 +2,8 @@
 // satellite over ESPHome's native API (internal/esphome), runs the voice
 // pipeline for what they hear (endpointing, speech-to-text, the assistant,
 // text-to-speech), and serves the replies' audio for them to play. It also
-// announces on them (ringing timers) and controls their speakers (volume).
+// announces on them (ringing timers), controls their speakers (volume) and
+// plays music on them (a Spotify Connect receiver each, see music.go).
 package hub
 
 import (
@@ -19,6 +20,7 @@ import (
 	"github.com/sundbassen/alfred/internal/app"
 	"github.com/sundbassen/alfred/internal/esphome"
 	"github.com/sundbassen/alfred/internal/esphome/esphomepb"
+	"github.com/sundbassen/alfred/internal/platform/fault"
 	"github.com/sundbassen/alfred/internal/voice"
 	"github.com/sundbassen/alfred/internal/voice/sound"
 	"github.com/sundbassen/alfred/internal/voice/tts"
@@ -40,9 +42,10 @@ type Config struct {
 	// "Alfred <the satellite's friendly name>", and streams what it plays
 	// to the satellite's media player.
 	Receiver Receiver
-	// MediaAddr is where the hub serves reply audio (default ":7301"). It
-	// must listen on the address satellites reach the hub at: reply URLs
-	// use the hub's address on each satellite connection with this port.
+	// MediaAddr is where the hub serves reply audio and music streams
+	// (default ":7301"). It must listen on the address satellites reach the
+	// hub at: their URLs use the hub's address on each satellite
+	// connection with this port.
 	MediaAddr string
 	// Synthesizer speaks replies and announcements as WAV.
 	Synthesizer tts.Synthesizer
@@ -68,8 +71,9 @@ type Hub struct {
 }
 
 // New starts listening for media requests (Run serves them). Announce on
-// the returned hub (it implements clock.Announcer), and change the volume
-// with it (volume.Mixer), once Run is running.
+// the returned hub (it implements clock.Announcer), change the volume with
+// it (volume.Mixer), and name the Spotify device to play on
+// (SpotifyDevice), once Run is running.
 func New(cfg Config) (*Hub, error) {
 	if cfg.MediaAddr == "" {
 		cfg.MediaAddr = ":7301"
@@ -102,6 +106,8 @@ type pipeline struct {
 	// spawn runs a goroutine for the hub's lifetime (Run's context and
 	// WaitGroup).
 	spawn func(func(ctx context.Context))
+	// done is closed when the hub stops.
+	done <-chan struct{}
 }
 
 // link is one satellite kept connected by esphome.Keep.
@@ -124,6 +130,7 @@ func (h *Hub) Run(ctx context.Context, assistant *app.Assistant, transcriber voi
 
 	var wg sync.WaitGroup
 	p.spawn = func(fn func(ctx context.Context)) { wg.Go(func() { fn(ctx) }) }
+	p.done = ctx.Done()
 	if h.cfg.Receiver != nil {
 		p.receive = func(name string, w io.Writer) {
 			wg.Go(func() { h.cfg.Receiver(ctx, name, w) })
@@ -305,11 +312,22 @@ func (h *Hub) serve(ctx context.Context, c *esphome.Conn, p pipeline, leave func
 	if p.receive != nil {
 		// A Spotify Connect speaker once it has a media player to play on.
 		p.spawn(func(context.Context) {
-			if _, err := s.player(ctx); err != nil {
-				logger.Info("No music on this satellite: no media player", slog.String("error", err.Error()))
+			for {
+				_, err := s.player(ctx)
+				switch {
+				case err == nil:
+					s.becomeSpeaker(h.speaker(c, mac, p, logger))
+					return
+				case errors.Is(err, fault.ErrTimeout): // slow to report it: keep waiting
+					logger.Debug("Satellite hasn't reported its media player yet")
+					continue
+				case errors.Is(err, fault.ErrNotFound):
+					logger.Info("No music on this satellite: it has no media player")
+				default:
+					logger.Debug("No music on this satellite", slog.String("error", err.Error()))
+				}
 				return
 			}
-			s.becomeSpeaker(h.speaker(c, mac, p, logger))
 		})
 	}
 	return s.loop(ctx)
@@ -338,7 +356,7 @@ func (h *Hub) speaker(c *esphome.Conn, mac string, p pipeline, logger *slog.Logg
 			break
 		}
 	}
-	sp := &speaker{hub: h, name: name, spawn: p.spawn, logger: logger.With(slog.String("spotify_device", name))}
+	sp := &speaker{hub: h, name: name, spawn: p.spawn, done: p.done, logger: logger.With(slog.String("spotify_device", name))}
 	h.speakers[id] = sp
 	p.receive(sp.name, sp)
 	sp.logger.Info("Satellite is a Spotify Connect speaker")

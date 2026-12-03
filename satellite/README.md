@@ -89,7 +89,7 @@ satellite gets a new address, the hub moves over to it.
   **Known gap:** if it then moves to a new address, the hub can lose it until
   restarted; prefer discovery alone. A proper way for the hub and satellites to
   find each other is [#65](https://github.com/Sundbassen/alfred/issues/65).
-- `ALFRED_HUB_MEDIA_ADDR`: where satellites fetch replies from (default
+- `ALFRED_HUB_MEDIA_ADDR`: where satellites fetch replies and music from (default
   `:7301`). The hub gives each satellite URLs with the address it reached the
   satellite from, so satellites must be able to reach this port.
 - The other settings (database, local model, Spotify, weather) are the same as

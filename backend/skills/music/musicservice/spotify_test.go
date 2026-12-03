@@ -243,6 +243,26 @@ func TestCurrentDevice(t *testing.T) {
 	}
 }
 
+func TestNamedSpeakerWinsOverCurrentDevice(t *testing.T) {
+	api := &fakeAPI{t: t, devices: `{"devices":[{"id":"k1","name":"Alfred Kitchen"},{"id":"b1","name":"Alfred Bedroom"}]}`,
+		search: func(searchQuery) string {
+			return `{"tracks":{"items":[{"name":"So What","uri":"spotify:track:9","artists":[{"name":"Miles Davis","id":"md"}]}]}}`
+		}}
+	s := newTestSpotify(t, api)
+	s.current = func() string { return "Alfred Kitchen" }
+	bedroom := music.Target{Speaker: "Alfred Bedroom"}
+	if _, err := s.Play(context.Background(), bedroom, "so what"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Pause(context.Background(), bedroom); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{`PUT /me/player/play?b1 {"uris":["spotify:track:9"]}`, "PUT /me/player/pause?b1 "}
+	if strings.Join(api.plays, "|") != strings.Join(want, "|") {
+		t.Errorf("plays = %q, want %q", api.plays, want)
+	}
+}
+
 func TestHTTPErrorsBecomeCategories(t *testing.T) {
 	for status, want := range map[int]error{
 		401: fault.ErrUnauthorized, 403: fault.ErrPermission, 404: fault.ErrNotFound, 502: fault.ErrTemporary,

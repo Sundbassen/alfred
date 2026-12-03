@@ -18,7 +18,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"gitlab.com/tozd/go/errors"
@@ -88,7 +87,8 @@ const (
 // Run runs a receiver named name until ctx ends, writing the PCM it plays
 // to w, and restarts it with backoff when it exits. librespot writes only
 // while playing, so a pause shows as no writes. w's Write may block to
-// pace playback: librespot then plays no faster than w takes it.
+// pace playback: librespot then plays no faster than w takes it. Writes
+// come from one goroutine at a time.
 func Run(ctx context.Context, cfg Config, name string, w io.Writer) {
 	logger := cfg.Logger
 	if logger == nil {
@@ -124,9 +124,11 @@ func runOnce(ctx context.Context, cfg Config, name string, w io.Writer, logger *
 	cmd.Stdout = w
 	logs := &lineLogger{logger: logger}
 	cmd.Stderr = logs
-	// Stop it politely, so it leaves Spotify cleanly; killed after WaitDelay.
-	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
-	cmd.WaitDelay = 3 * time.Second
+	// Stop it politely (librespot shuts down gracefully on an interrupt,
+	// leaving Spotify cleanly); killed after WaitDelay. w may hold a write
+	// for a few seconds (the hub waits for its satellite to listen).
+	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+	cmd.WaitDelay = 8 * time.Second
 	if err := cmd.Run(); err != nil {
 		if line := logs.lastLine(); line != "" {
 			return errors.WithMessagef(errors.WithStack(err), "librespot: %s", line)

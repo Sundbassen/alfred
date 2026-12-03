@@ -276,3 +276,38 @@ func TestNoSpotifyDeviceWithoutMusic(t *testing.T) {
 		t.Errorf("SpotifyDevice without a receiver = %q, want \"\"", got)
 	}
 }
+
+func TestMusicHoldIsNotAPause(t *testing.T) {
+	// The satellite takes longer to listen than musicIdle: the hold doesn't
+	// count as the music stopping, and nothing is lost.
+	musicIdle = 200 * time.Millisecond
+	t.Cleanup(func() { musicIdle = 1500 * time.Millisecond })
+	_, d, _, run := startMusic(t)
+	go play(run.w, 200*time.Millisecond)
+	url := wantPlay(t, d)
+	time.Sleep(600 * time.Millisecond)
+	resp := get(t, http.MethodGet, url)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("stream after the hold: %s (stopped during the hold?)", resp.Status)
+	}
+	want := pcm(200 * time.Millisecond)
+	got := make([]byte, 44+len(want))
+	if _, err := io.ReadFull(resp.Body, got); err != nil || !bytes.Equal(got[44:], want) {
+		t.Fatalf("stream audio after the hold: %v", err)
+	}
+}
+
+func TestMusicPacingStartsOverAfterAStall(t *testing.T) {
+	// A gap shorter than musicIdle: the clock starts over, so the receiver
+	// doesn't burst ahead to make up for it.
+	_, d, _, run := startMusic(t)
+	go play(run.w, 100*time.Millisecond)
+	resp := get(t, http.MethodGet, wantPlay(t, d))
+	go func() { _, _ = io.Copy(io.Discard, resp.Body) }()
+	time.Sleep(900 * time.Millisecond) // the stall
+	start := time.Now()
+	play(run.w, time.Second)
+	if took := time.Since(start); took < time.Second-musicLead-100*time.Millisecond {
+		t.Errorf("1 s of music after a stall taken in %v, want about real time", took)
+	}
+}

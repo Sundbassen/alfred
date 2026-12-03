@@ -81,7 +81,7 @@ type IntentModelConfig struct {
 //	ALFRED_SATELLITE_DISCOVERY cmd/hub: find satellites on the local network over mDNS (default on; "off" disables)
 //	ALFRED_SATELLITE_NAMES     cmd/hub: limit discovery to these device names or friendly names, comma separated (default: any voice satellite)
 //	ALFRED_SATELLITE_KEYS      cmd/hub: API encryption keys of discovered satellites (default ~/.config/alfred/satellites.json, mode 0600)
-//	ALFRED_HUB_MEDIA_ADDR      cmd/hub: where satellites fetch reply audio from (default :7301)
+//	ALFRED_HUB_MEDIA_ADDR      cmd/hub: where satellites fetch reply audio and music from (default :7301)
 //	ALFRED_LIBRESPOT           cmd/hub: librespot binary, the satellites' Spotify Connect receivers (default: librespot on PATH; missing: no music on satellites)
 //	ALFRED_LIBRESPOT_CACHE     cmd/hub: librespot's login from make librespot-login (default ~/.config/alfred/librespot)
 //	ALFRED_LLAMA_SERVER        llama-server binary (default .deps/llama.cpp/build-server/bin/llama-server; set by make)

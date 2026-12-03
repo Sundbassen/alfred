@@ -223,7 +223,8 @@ func (s *Spotify) NowPlaying(ctx context.Context, _ music.Target) (music.Item, e
 	return music.Item{Title: res.Item.Name, Artist: res.Item.firstArtist()}, nil
 }
 
-// SetShuffle turns shuffle on or off on the target's device.
+// SetShuffle turns shuffle on or off on the target's device (with
+// CurrentDevice: on whatever is playing).
 func (s *Spotify) SetShuffle(ctx context.Context, t music.Target, on bool) error {
 	id, err := s.deviceID(ctx, t, false)
 	if err != nil {
@@ -236,7 +237,8 @@ func (s *Spotify) SetShuffle(ctx context.Context, t music.Target, on bool) error
 	return s.call(ctx, http.MethodPut, "/me/player/shuffle", q, nil, nil)
 }
 
-// playerCall runs a player command on the target's device.
+// playerCall runs a player command on the device deviceID picks; start
+// marks a command that starts music.
 func (s *Spotify) playerCall(ctx context.Context, t music.Target, start bool, method, path string, body any) error {
 	id, err := s.deviceID(ctx, t, start)
 	if err != nil {

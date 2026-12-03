@@ -1,7 +1,7 @@
 // Package espeak speaks text with the espeak-ng command-line synthesizer,
 // playing through the default audio device (Speak) or returning the audio as
-// WAV (Synthesize). Robotic, but needs no model download; a stopgap until a
-// neural voice (Piper, Kokoro) replaces it.
+// WAV (Synthesize). Robotic, but needs no model download: Alfred's voice
+// when Piper (internal/voice/tts/piper) isn't installed.
 package espeak
 
 import (

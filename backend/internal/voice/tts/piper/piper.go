@@ -6,7 +6,6 @@
 package piper
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -16,13 +15,17 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"gitlab.com/tozd/go/errors"
 
 	"github.com/sundbassen/alfred/internal/platform/fault"
+	"github.com/sundbassen/alfred/internal/voice/tts"
 )
 
 // Config configures the Piper server.
@@ -36,14 +39,17 @@ type Config struct {
 	Logger         *slog.Logger
 }
 
-// Server is a running Piper HTTP server. It implements tts.Synthesizer.
+// Server is a running Piper HTTP server.
 type Server struct {
 	baseURL string
 	http    *http.Client
 	cmd     *exec.Cmd
 	exited  chan struct{}
+	closing atomic.Bool // Close was called: an exit is expected
 	logger  *slog.Logger
 }
+
+var _ tts.Synthesizer = (*Server)(nil)
 
 // Start launches Piper on a free loopback port and waits until the voice is
 // loaded. A missing python or voice is fault.ErrNotFound; a server that
@@ -65,13 +71,15 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(cfg.Python, "-m", "piper.http_server",
-		"--host", "127.0.0.1", "--port", strconv.Itoa(port), "--model", cfg.Voice)
-	output, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, errors.WithStack(err)
-	}
-	cmd.Stderr = cmd.Stdout
+	voiceDir := filepath.Dir(cfg.Voice)
+	// -I: isolated from the working directory and PYTHONPATH (the venv's
+	// packages still load). Voices are looked up and downloaded only next
+	// to the voice.
+	cmd := exec.Command(cfg.Python, "-I", "-m", "piper.http_server",
+		"--host", "127.0.0.1", "--port", strconv.Itoa(port), "--model", cfg.Voice,
+		"--data-dir", voiceDir, "--download-dir", voiceDir)
+	logs := &lineLogger{logger: logger}
+	cmd.Stdout, cmd.Stderr = logs, logs
 	if err := cmd.Start(); err != nil {
 		return nil, errors.Prefix(errors.WithMessage(err, "start Piper"), fault.ErrServiceUnavailable)
 	}
@@ -82,19 +90,27 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 		exited:  make(chan struct{}),
 		logger:  logger,
 	}
-	last := make(chan string, 1)
-	go forwardLogs(output, logger, last)
 	go func() {
-		err := cmd.Wait()
+		err := cmd.Wait() // waits for the output too
 		close(s.exited)
-		logger.Debug("Piper exited", slog.Any("error", err))
+		if s.closing.Load() {
+			logger.Debug("Piper exited", slog.Any("error", err))
+			return
+		}
+		logger.Warn("Piper exited: Alfred can't speak with it until it restarts",
+			slog.Any("error", err), slog.String("last_line", logs.lastLine()))
 	}()
+	logger.Info("Starting Piper", slog.String("voice", cfg.Voice))
 	start := time.Now()
 	if err := s.waitReady(ctx, cfg.StartupTimeout); err != nil {
-		_ = s.Close()
-		if line := <-last; line != "" {
-			err = errors.WithMessagef(err, "Piper: %s", line)
+		select {
+		case <-s.exited: // it exited by itself: its last line says why
+			if line := logs.lastLine(); line != "" {
+				err = errors.WithMessagef(err, "Piper: %s", line)
+			}
+		default:
 		}
+		_ = s.Close()
 		return nil, err
 	}
 	logger.Info("Piper voice ready", slog.String("voice", cfg.Voice), slog.Duration("load_time", time.Since(start)))
@@ -159,6 +175,7 @@ func (s *Server) Synthesize(ctx context.Context, text string) ([]byte, error) {
 
 // Close stops the server: an interrupt, then a kill after 5 s.
 func (s *Server) Close() error {
+	s.closing.Store(true)
 	select {
 	case <-s.exited:
 		return nil
@@ -174,18 +191,40 @@ func (s *Server) Close() error {
 	return nil
 }
 
-// forwardLogs passes Piper's output to the debug log and its last line to
-// last once it ends.
-func forwardLogs(r io.Reader, logger *slog.Logger, last chan<- string) {
-	var line string
-	sc := bufio.NewScanner(r)
-	for sc.Scan() {
-		if text := strings.TrimSpace(sc.Text()); text != "" {
-			line = text
-			logger.Debug("piper", slog.String("line", text))
+// lineLogger takes Piper's output: each line goes to the debug log, and the
+// last one is kept for an error.
+type lineLogger struct {
+	logger *slog.Logger
+	mu     sync.Mutex
+	buf    []byte
+	last   string
+}
+
+func (l *lineLogger) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.buf = append(l.buf, p...)
+	for {
+		i := bytes.IndexByte(l.buf, '\n')
+		if i < 0 {
+			break
 		}
+		if line := strings.TrimSpace(string(l.buf[:i])); line != "" {
+			l.last = line
+			l.logger.Debug("piper", slog.String("line", line))
+		}
+		l.buf = l.buf[i+1:]
 	}
-	last <- line
+	return len(p), nil
+}
+
+func (l *lineLogger) lastLine() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if line := strings.TrimSpace(string(l.buf)); line != "" {
+		return line
+	}
+	return l.last
 }
 
 func freePort() (int, error) {

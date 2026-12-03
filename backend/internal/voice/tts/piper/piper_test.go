@@ -8,7 +8,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"gitlab.com/tozd/go/errors"
 
@@ -29,6 +31,45 @@ func TestStartNeedsPythonAndVoice(t *testing.T) {
 		if _, err := Start(context.Background(), cfg); !errors.Is(err, fault.ErrNotFound) {
 			t.Errorf("%s: %v, want ErrNotFound", name, err)
 		}
+	}
+}
+
+// fakePiper writes a "python" running script and a voice next to it.
+func fakePiper(t *testing.T, script string) Config {
+	t.Helper()
+	dir := t.TempDir()
+	python := filepath.Join(dir, "python")
+	if err := os.WriteFile(python, []byte("#!/bin/sh\n"+script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	voice := filepath.Join(dir, "voice.onnx")
+	for _, f := range []string{voice, voice + ".json"} {
+		if err := os.WriteFile(f, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return Config{Python: python, Voice: voice}
+}
+
+func TestStartFailsWhileLoading(t *testing.T) {
+	// It exits by itself: the error says why, with its last line.
+	cfg := fakePiper(t, "echo 'loading' >&2\necho \"ModuleNotFoundError: No module named 'piper'\" >&2\nexit 1\n")
+	_, err := Start(context.Background(), cfg)
+	if !errors.Is(err, fault.ErrServiceUnavailable) || !strings.Contains(err.Error(), "No module named 'piper'") {
+		t.Errorf("Start: %v, want ErrServiceUnavailable with Piper's last line", err)
+	}
+}
+
+func TestStartTimesOut(t *testing.T) {
+	cfg := fakePiper(t, "echo 'still loading' >&2\nexec sleep 30\n")
+	cfg.StartupTimeout = 300 * time.Millisecond
+	began := time.Now()
+	_, err := Start(context.Background(), cfg)
+	if !errors.Is(err, fault.ErrServiceUnavailable) || strings.Contains(err.Error(), "still loading") {
+		t.Errorf("Start: %v, want ErrServiceUnavailable without the interrupted output", err)
+	}
+	if took := time.Since(began); took > 3*time.Second {
+		t.Errorf("Start took %v: Close didn't stop the server", took)
 	}
 }
 

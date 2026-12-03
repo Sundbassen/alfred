@@ -96,7 +96,7 @@ The measurement protocol is in [#3](https://github.com/Sundbassen/alfred/issues/
 
 ## Natural voice: Piper
 
-Alfred speaks with espeak-ng by default, which sounds robotic. [Piper](https://github.com/OHF-Voice/piper1-gpl) is a natural neural voice that runs on your machine:
+Without Piper, Alfred speaks with espeak-ng, which sounds robotic. [Piper](https://github.com/OHF-Voice/piper1-gpl) is a natural neural voice that runs on your machine:
 
 ```sh
 cd backend

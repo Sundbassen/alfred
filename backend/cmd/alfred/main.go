@@ -21,105 +21,102 @@ import (
 	"gitlab.com/tozd/go/errors"
 )
 
+// options are cmd/alfred's flags.
+type options struct {
+	vad, tts      string
+	save, verbose bool
+	nearMiss      float64
+}
+
 func main() {
-	vad := flag.String("vad", "rms", "silence detector: rms (adaptive RMS) or silero (Silero VAD)")
-	ttsEngine := flag.String("tts", "auto", "response voice: auto (Piper if installed, else espeak-ng), piper, espeak or none (log only)")
-	save := flag.Bool("save", false,
+	var o options
+	flag.StringVar(&o.vad, "vad", "rms", "silence detector: rms (adaptive RMS) or silero (Silero VAD)")
+	flag.StringVar(&o.tts, "tts", "auto", "response voice: auto (Piper if installed, else espeak-ng), piper, espeak or none (log only)")
+	flag.BoolVar(&o.save, "save", false,
 		"save wake word clips, near misses and commands as wav files in .recordings (for training and debugging)")
-	nearMiss := flag.Float64("near-miss", 0.005,
+	flag.Float64Var(&o.nearMiss, "near-miss", 0.005,
 		"with -save, wake word score from which an undetected utterance is saved as a near miss")
-	verbose := flag.Bool("v", false,
+	flag.BoolVar(&o.verbose, "v", false,
 		"verbose: debug logs (audio level and wake word score stats every ~5 s) and whisper.cpp output")
 	flag.Parse()
 
-	// Create logger
-	logger := logging.New(*verbose)
+	logger := logging.New(o.verbose)
+	// One exit, after run's deferred cleanups (child processes like Piper
+	// and llama-server stop there).
+	if err := run(o, logger); err != nil {
+		logger.Error("Alfred failed", slog.Any("error", err))
+		os.Exit(1)
+	}
+}
 
+func run(o options, logger *slog.Logger) error {
 	cfg := wiring.ConfigFromEnv()
 	player, err := sound.New()
 	if err != nil {
 		logger.Warn("No chime for timers (install paplay)", slog.String("error", err.Error()))
 	}
-	speaker, closeVoice, err := newSpeaker(*ttsEngine, cfg, player, logger)
+	speaker, closeVoice, err := newSpeaker(o.tts, cfg, player, logger)
 	if err != nil {
-		logger.Error("Failed to create speaker", slog.Any("error", err))
-		os.Exit(1)
+		return errors.WithMessage(err, "create speaker")
 	}
 	defer closeVoice()
 	// Replies and timers share one output, so they never talk over each other.
 	out := app.NewOutput(speaker, player)
 
-	// Create microphone service with default config
-	config := mic.DefaultConfig()
-	micService, err := mic.NewMicService(config, logger)
+	micService, err := mic.NewMicService(mic.DefaultConfig(), logger)
 	if err != nil {
-		logger.Error("Failed to create microphone service", slog.Any("error", err))
-		os.Exit(1)
+		return errors.WithMessage(err, "create microphone service")
 	}
 
-	// Create the speech pipeline: streaming wake word detection followed by
-	// command endpointing and transcription
+	// The speech pipeline: streaming wake word detection followed by
+	// command endpointing and transcription.
 	router := assistant.NewRouter()
 	db, err := store.Open(context.Background(), cfg.DB)
 	if err != nil {
-		logger.Error("Failed to open the database", slog.String("path", cfg.DB), slog.Any("error", err))
-		os.Exit(1)
+		return errors.WithMessagef(err, "open the database %s", cfg.DB)
 	}
 	defer db.Close()
 	// The local model (nil if not installed) serves the intent tier and
 	// the answer skill; it loads in the background.
 	model, err := wiring.StartModel(cfg, logger)
 	if err != nil {
-		logger.Error("Failed to start the local model", slog.Any("error", err))
-		os.Exit(1)
+		return errors.WithMessage(err, "start the local model")
 	}
 	defer model.Close()
 	if err := wiring.RegisterSkills(context.Background(), router, cfg, wiring.Deps{Output: out, DB: db, Model: model}, logger); err != nil {
-		logger.Error("Failed to set up skills", slog.Any("error", err))
-		os.Exit(1)
+		return errors.WithMessage(err, "set up skills")
 	}
 	asst, err := wiring.NewAssistant(router, cfg, model, logger)
 	if err != nil {
-		logger.Error("Failed to set up recognition", slog.Any("error", err))
-		os.Exit(1)
+		return errors.WithMessage(err, "set up recognition")
 	}
 	sttService, cleanup, err := app.New(
 		app.Options{
-			VAD:               *vad,
+			VAD:               o.vad,
 			Prompt:            asst.Prompt,
-			Verbose:           *verbose,
-			SaveDir:           saveDir(*save),
-			NearMissThreshold: float32(*nearMiss),
+			Verbose:           o.verbose,
+			SaveDir:           saveDir(o.save),
+			NearMissThreshold: float32(o.nearMiss),
 		}, logger)
 	if err != nil {
-		logger.Error("Failed to create speech pipeline", slog.Any("error", err))
-		os.Exit(1)
+		return errors.WithMessage(err, "create speech pipeline")
 	}
 	defer cleanup()
 	defer sttService.Stop()
 
-	// Create context that will be cancelled on interrupt
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	// Cancelled on interrupt.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
-	// Set up signal handling
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
-
-	// Start the microphone service
 	if err := micService.Start(ctx); err != nil {
-		logger.Error("Failed to start microphone service", slog.Any("error", err))
-		os.Exit(1)
+		return errors.WithMessage(err, "start microphone service")
 	}
-
+	defer micService.Stop()
 	logger.Info("Microphone service started successfully")
 
-	// Start the speech-to-text service
 	if err := sttService.Start(ctx); err != nil {
-		logger.Error("Failed to start speech-to-text service", slog.Any("error", err))
-		os.Exit(1)
+		return errors.WithMessage(err, "start speech-to-text service")
 	}
-
 	logger.Info("Speech-to-text service started successfully")
 
 	// Connect mic output to STT input
@@ -174,21 +171,8 @@ func main() {
 		logger.Info("Transcript channel closed")
 	}()
 
-	// Wait for termination signal
-	<-sigChan
-
-	// Cancel context to stop the services
-	cancel()
-
-	// Stop the speech-to-text service
-	if err := sttService.Stop(); err != nil {
-		// Silent shutdown
-	}
-
-	// Stop the microphone service
-	if err := micService.Stop(); err != nil {
-		// Silent shutdown
-	}
+	<-ctx.Done() // until interrupted; the deferred calls stop the services
+	return nil
 }
 
 // newSpeaker returns the voice for engine (auto, piper, espeak or none).
@@ -201,7 +185,8 @@ func newSpeaker(engine string, cfg wiring.Config, player *sound.Player, logger *
 		return nil, nil, errors.WithMessage(fault.ErrNotFound, "-tts piper plays through paplay, which isn't installed")
 	}
 	if engine == "auto" && player == nil {
-		engine = "espeak" // Piper's audio would have nothing to play it
+		logger.Info("Piper plays through paplay, which isn't installed: speaking with espeak-ng")
+		engine = "espeak"
 	}
 	synth, closeVoice, err := wiring.StartVoice(context.Background(), cfg, engine, logger)
 	if err != nil {

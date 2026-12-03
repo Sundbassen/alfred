@@ -14,13 +14,11 @@ import (
 
 // StartVoice starts Alfred's voice for engine: "piper" (the natural Piper
 // voice), "espeak" (espeak-ng, robotic), or "auto" (Piper if it's
-// installed, else espeak-ng, with a log line). close stops it.
-func StartVoice(ctx context.Context, cfg Config, engine string, logger *slog.Logger) (synth tts.Synthesizer, close func(), err error) {
-	noop := func() {}
+// installed, else espeak-ng, with a log line). stop stops it.
+func StartVoice(ctx context.Context, cfg Config, engine string, logger *slog.Logger) (synth tts.Synthesizer, stop func(), err error) {
 	switch engine {
 	case "espeak":
-		s, err := espeak.New(espeak.Config{Logger: logger})
-		return s, noop, err
+		return newEspeak(logger)
 	case "piper", "auto", "":
 	default:
 		return nil, nil, errors.WithMessagef(fault.ErrInvalidValue, "unknown voice %q (want auto, piper or espeak)", engine)
@@ -39,6 +37,15 @@ func StartVoice(ctx context.Context, cfg Config, engine string, logger *slog.Log
 	} else {
 		logger.Warn("Piper voice failed, speaking with espeak-ng", slog.String("error", err.Error()))
 	}
+	return newEspeak(logger)
+}
+
+// newEspeak returns espeak-ng as the voice (no nil-pointer Synthesizer on
+// failure).
+func newEspeak(logger *slog.Logger) (tts.Synthesizer, func(), error) {
 	s, err := espeak.New(espeak.Config{Logger: logger})
-	return s, noop, err
+	if err != nil {
+		return nil, nil, err
+	}
+	return s, func() {}, nil
 }

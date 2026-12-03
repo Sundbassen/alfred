@@ -7,8 +7,11 @@ backend/ (#3), for the on-device model.
 
 It detects like ESPHome's micro_wake_word: the model's probabilities are
 averaged over the manifest's sliding_window_size, a detection is an average
-above the cutoff, and after one the detector needs about a second of
-probabilities below the cutoff before it can detect again.
+above the cutoff, and after one the detector waits until about a second's
+worth of probabilities were below the cutoff (not necessarily in a row)
+before it can detect again. Each wake word clip gets a second of silence at
+the end: the model fires a moment after the word, and saved clips end with
+it.
 
 Run it in the microWakeWord venv (see train-microwakeword.py):
 
@@ -23,6 +26,7 @@ XMOS chip cleans the audio up): measure again on clips from the device.
 
 import argparse
 import json
+from collections import deque
 from pathlib import Path
 
 import numpy as np
@@ -41,21 +45,24 @@ def load(path: Path) -> np.ndarray:
 
 
 def detections(probabilities, window: int, cutoff: float, cooldown: int) -> int:
-    """How many times ESPHome would detect the wake word. After a detection
-    it ignores the model until cooldown probabilities in a row were below
-    the cutoff (ESPHome: about a second)."""
-    count, recent, quiet = 0, [], cooldown
+    """How many times ESPHome would detect the wake word
+    (streaming_model.cpp): after a detection the window is zeroed and the
+    detector waits until cooldown probabilities were below the cutoff,
+    counting up only on those (an above-cutoff one doesn't reset it); the
+    window keeps filling meanwhile."""
+    count, quiet = 0, cooldown
+    recent = deque([0.0] * window, maxlen=window)
     for p in probabilities:
         p = float(p)
-        if quiet < cooldown:
-            quiet = quiet + 1 if p < cutoff else 0
-            continue
         recent.append(p)
-        if len(recent) > window:
-            recent.pop(0)
-        if len(recent) == window and sum(recent) / window > cutoff:
+        if quiet < cooldown:
+            if p < cutoff:
+                quiet += 1
+            continue
+        if sum(recent) > cutoff * window:
             count += 1
-            recent, quiet = [], 0
+            recent.extend([0.0] * window)
+            quiet = 0
     return count
 
 
@@ -78,7 +85,7 @@ def main() -> None:
     micro = manifest["micro"]
     tflite = str(manifest_path.parent / manifest["model"])
     window = micro["sliding_window_size"]
-    stride = getattr(Model(tflite), "stride", 3) or 3  # feature slices per probability
+    stride = Model(tflite).stride  # feature slices per probability
     # ESPHome waits 100 feature slices (of feature_step_size ms) below the cutoff.
     cooldown = -(-100 // stride)
 
@@ -86,7 +93,8 @@ def main() -> None:
         # A fresh model per clip: its streaming state would carry over.
         return Model(tflite).predict_clip(audio, step_ms=micro["feature_step_size"])
 
-    positives = [predict(load(f)) for f in clips(args.positives)]
+    silence = np.zeros(16000, dtype=np.int16)
+    positives = [predict(np.concatenate([load(f), silence])) for f in clips(args.positives)]
     negatives, seconds = [], 0.0
     for f in clips(args.negatives):
         audio = load(f)

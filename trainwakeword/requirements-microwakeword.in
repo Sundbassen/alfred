@@ -14,3 +14,8 @@ pyyaml
 datasets<4
 # microWakeWord writes TensorBoard summaries while training
 tensorboard
+# Imported directly by the scripts (also dependencies of the above)
+huggingface_hub
+pyarrow
+mmap_ninja
+tensorflow

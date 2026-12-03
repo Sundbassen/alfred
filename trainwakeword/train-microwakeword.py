@@ -87,17 +87,32 @@ def run(cmd: list, **kw) -> None:
     subprocess.run([str(c) for c in cmd], check=True, **kw)
 
 
-def build(target: Path, make) -> Path:
+def build(target: Path, make, inputs=None) -> Path:
     """Builds target with make(tmp) into a temporary directory, renamed to
-    target when complete; an existing target is kept (resume)."""
+    target when complete. An existing target is kept (resume), unless the
+    inputs it was built from (a JSON-able description, stamped into it)
+    changed: then it's built again."""
+    stamp = json.dumps(inputs, sort_keys=True, default=str)
     if target.exists():
-        return target
+        built = (target / ".inputs").read_text() if (target / ".inputs").exists() else "null"
+        if built == stamp:
+            log.info("Using %s (built earlier)", target)
+            return target
+        log.info("Building %s again: its inputs changed", target)
+        shutil.rmtree(target)
     tmp = target.with_name(target.name + ".part")
     shutil.rmtree(tmp, ignore_errors=True)  # an interrupted earlier attempt
     tmp.mkdir(parents=True)
     make(tmp)
+    (tmp / ".inputs").write_text(stamp)
     tmp.rename(target)
     return target
+
+
+def listing(files) -> list:
+    """Files as inputs for build: name, size and time, so new or changed
+    clips rebuild what's made from them."""
+    return [(str(f), f.stat().st_size, int(f.stat().st_mtime)) for f in files]
 
 
 def hf_download(repo: str, filename: str, dest: Path) -> Path:
@@ -161,17 +176,23 @@ def check_prerequisites(args) -> None:
 # Stages
 # ---------------------------------------------------------------------------
 
-def stage_samples(work: Path, args) -> Path:
+def stage_samples(work: Path, args) -> tuple:
+    """Synthetic samples, and your recordings (16 kHz), each a directory;
+    the second is None without enough of them."""
     def make(out: Path) -> None:
         run([args.piper_python, HERE / "piper-sample-generator" / "generate_samples.py", args.phrase,
              "--max-samples", args.samples, "--batch-size", min(args.samples, 100), "--output-dir", out])
-        clips = wavs(args.custom_samples)
-        if clips:
-            log.info("Added %d of your recordings as positive samples", convert_16k(clips, out, prefix="custom_"))
-        else:
-            log.warning("No reviewed recordings at %s: training on synthetic samples only", args.custom_samples)
 
-    return build(work / "samples", make)
+    synthetic = build(work / "samples", make, {"phrase": args.phrase, "samples": args.samples})
+    clips = wavs(args.custom_samples)
+    if not clips:
+        log.warning("No reviewed recordings at %s: training on synthetic samples only", args.custom_samples)
+        return synthetic, None
+    custom = build(work / "custom_samples_16k", lambda out: convert_16k(clips, out), listing(clips))
+    if len(wavs(custom)) < MIN_CLIPS:
+        log.info("Only %d of your recordings: at least %d are needed to use them", len(wavs(custom)), MIN_CLIPS)
+        return synthetic, None
+    return synthetic, custom
 
 
 def stage_augment(work: Path, args) -> dict:
@@ -219,7 +240,7 @@ def stage_augment(work: Path, args) -> dict:
     return {"impulses": [str(impulses)], "backgrounds": [str(b) for b in backgrounds]}
 
 
-def stage_features(work: Path, samples: Path, aug: dict, args) -> list:
+def stage_features(work: Path, samples: tuple, aug: dict, args) -> list:
     """Augmented spectrograms of the samples, and of your negatives."""
     from mmap_ninja.ragged import RaggedMmap
     from microwakeword.audio.augmentation import Augmentation
@@ -240,6 +261,7 @@ def stage_features(work: Path, samples: Path, aug: dict, args) -> list:
 
     def spectrograms(clips_dir: Path, name: str):
         def make(out: Path) -> None:
+            log.info("Generating spectrograms of %s", clips_dir)
             clips = Clips(input_directory=str(clips_dir), file_pattern="*.wav", max_clip_duration_s=None,
                           remove_silence=False, random_split_seed=10, split_count=0.1)
             for split, split_name, repeat, slide in [("training", "train", 2, 10),
@@ -252,23 +274,38 @@ def stage_features(work: Path, samples: Path, aug: dict, args) -> list:
                                           batch_size=100, verbose=True)
         return make
 
-    features = [{"features_dir": str(build(work / "features_positive", spectrograms(samples, "wakeword"))),
+    synthetic, custom = samples
+
+    def features_of(clips_dir: Path, target: str, name: str) -> str:
+        # Rebuilt when the clips (or the augmentation) changed.
+        inputs = {"clips": (clips_dir / ".inputs").read_text() if (clips_dir / ".inputs").exists() else str(clips_dir),
+                  "augmentation": aug}
+        return str(build(work / target, spectrograms(clips_dir, name), inputs))
+
+    features = [{"features_dir": features_of(synthetic, "features_positive", "wakeword"),
                  "sampling_weight": 2.0, "penalty_weight": 1.0, "truth": True,
                  "truncation_strategy": "truncate_start", "type": "mmap"}]
+    if custom:
+        # Your recordings as a set of their own, so a few dozen clips aren't
+        # drowned out by thousands of synthetic ones.
+        features.append({"features_dir": features_of(custom, "features_custom_positive", "wakeword"),
+                         "sampling_weight": 1.0, "penalty_weight": 1.0, "truth": True,
+                         "truncation_strategy": "truncate_start", "type": "mmap"})
 
     negatives = wavs(args.custom_negatives)
-    if len(negatives) >= MIN_CLIPS:
-        clips16 = build(work / "custom_negatives_16k", lambda out: convert_16k(negatives, out))
-        features.append({"features_dir": str(build(work / "features_custom_negative", spectrograms(clips16, "negative"))),
-                         "sampling_weight": 5.0, "penalty_weight": 2.0, "truth": False,
-                         "truncation_strategy": "random", "type": "mmap"})
-    elif negatives:
-        log.info("Only %d of your negatives at %s: at least %d are needed to use them", len(negatives),
-                 args.custom_negatives, MIN_CLIPS)
+    if negatives:
+        clips16 = build(work / "custom_negatives_16k", lambda out: convert_16k(negatives, out), listing(negatives))
+        if len(wavs(clips16)) >= MIN_CLIPS:  # counted after conversion: broken files are skipped
+            features.append({"features_dir": features_of(clips16, "features_custom_negative", "negative"),
+                             "sampling_weight": 5.0, "penalty_weight": 2.0, "truth": False,
+                             "truncation_strategy": "random", "type": "mmap"})
+        else:
+            log.info("Only %d of your negatives at %s: at least %d are needed to use them", len(wavs(clips16)),
+                     args.custom_negatives, MIN_CLIPS)
     if args.smoke and len(features) == 1:
         # Some negative set is needed: the synthetic noise.
         noise = Path(aug["backgrounds"][0])
-        features.append({"features_dir": str(build(work / "features_noise_negative", spectrograms(noise, "negative"))),
+        features.append({"features_dir": features_of(noise, "features_noise_negative", "negative"),
                          "sampling_weight": 5.0, "penalty_weight": 1.0, "truth": False,
                          "truncation_strategy": "random", "type": "mmap"})
     return features
@@ -312,10 +349,6 @@ def log_gpus() -> None:
 def stage_train(work: Path, features: list, args) -> Path:
     train_dir = work / "trained"
     model = train_dir / "tflite_stream_state_internal_quant" / "stream_state_internal_quant.tflite"
-    if model.exists() and not args.retrain:
-        log.info("Using the trained model in %s (--retrain trains again)", train_dir)
-        return model
-    log_gpus()
     config = {
         "window_step_ms": 10,
         "train_dir": str(train_dir),
@@ -333,6 +366,19 @@ def stage_train(work: Path, features: list, args) -> Path:
         "minimization_metric": None,
         "maximization_metric": "average_viable_recall",
     }
+    # The features' stamps say what they were made from.
+    stamp = json.dumps({"config": config, "features": [
+        (Path(f["features_dir"]) / ".inputs").read_text() if (Path(f["features_dir"]) / ".inputs").exists() else ""
+        for f in features]}, sort_keys=True)
+    trained = (train_dir / ".inputs").read_text() if (train_dir / ".inputs").exists() else None
+    if model.exists() and not args.retrain and trained == stamp:
+        log.info("Using the trained model in %s (--retrain trains again)", train_dir)
+        return model
+    if train_dir.exists():
+        # microWakeWord would resume from its last checkpoint: start over.
+        log.info("Training from scratch%s", "" if args.retrain else ": the features or settings changed")
+        shutil.rmtree(train_dir)
+    log_gpus()
     cfg = work / "training_parameters.yaml"
     cfg.write_text(yaml.dump(config))
     run([sys.executable, "-m", "microwakeword.model_train_eval",
@@ -346,6 +392,7 @@ def stage_train(work: Path, features: list, args) -> Path:
         cwd=work)  # microWakeWord writes some files to the current directory
     if not model.exists():
         raise SystemExit(f"training finished without {model}")
+    (train_dir / ".inputs").write_text(stamp)
     return model
 
 

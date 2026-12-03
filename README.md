@@ -107,9 +107,10 @@ pip install -r requirements-microwakeword.txt
 ./evaluate-microwakeword.py models/hey_alfred.json   # detection rate and false triggers on your recordings
 ```
 
-- **What it does:** adds your reviewed clips (`backend/.recordings/validated`, and `negative` as negatives once there are at least 6) to the synthetic ones, and writes `hey_alfred.tflite` with the `hey_alfred.json` manifest ESPHome loads.
-- **Resuming:** it resumes where it stopped, and doesn't train again when a model exists (`--retrain` does).
-- **The cutoff:** set `probability_cutoff` in the manifest from `evaluate-microwakeword.py`'s table. Clips used in training flatter the model: for honest numbers, train with `--custom-samples` pointing at part of your clips and evaluate with `--positives` on the rest.
+- **What it does:** trains on the synthetic samples plus your reviewed clips (`backend/.recordings/validated`, and `negative` as negatives), each a set of its own once there are at least 6, so a few dozen of your clips count next to thousands of synthetic ones. It writes `hey_alfred.tflite` with the `hey_alfred.json` manifest ESPHome loads.
+- **Resuming:** it resumes where it stopped. A stage is built again when its inputs changed (the phrase, the number of samples, your clips). It doesn't train again when a model exists; `--retrain` trains from scratch.
+- **The cutoff:** set `probability_cutoff` in the manifest from `evaluate-microwakeword.py`'s table.
+- **Honest numbers:** clips used in training flatter the model. Train with `--custom-samples` and `--custom-negatives` pointing at part of your clips, and evaluate with `--positives` and `--negatives` on the rest.
 - **The GPU:** TensorFlow trains on it when CUDA and cuDNN are installed on the system in versions it supports (see [TensorFlow's install page](https://www.tensorflow.org/install/pip) for TensorFlow 2.22; on Arch, `pacman -S cuda cudnn`). The script logs the GPUs it found before training and warns when there are none (then it trains on the CPU, much slower).
 - **Licenses:** the augmentation data (AudioSet, FMA, MIT impulse responses) and microWakeWord's negative spectrograms (CC BY-NC 4.0) have mixed licenses, so a model trained with them is for non-commercial personal use.
 

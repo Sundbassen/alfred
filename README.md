@@ -94,6 +94,26 @@ Reviewed clips feed back into training:
 
 The measurement protocol is in [#3](https://github.com/Sundbassen/alfred/issues/3).
 
+### Wake word for ESP32 satellites (microWakeWord)
+
+ESP32 satellites such as the Home Assistant Voice Preview Edition detect the wake word on the device with [microWakeWord](https://github.com/kahrendt/microWakeWord) (Apache-2.0), a different kind of model from the openWakeWord one above. `trainwakeword/train-microwakeword.py` trains "hey alfred" for it: a scripted version of microWakeWord's training notebook. It needs the openWakeWord setup above (its `pythonvenv` and `piper-sample-generator` generate the samples), plus a virtualenv of its own:
+
+```sh
+cd trainwakeword
+python3.11 -m venv microvenv && . microvenv/bin/activate
+pip install -r requirements-microwakeword.txt
+./train-microwakeword.py --smoke                     # minutes: checks every stage runs, into models-smoke/ (the model is no good)
+./train-microwakeword.py                             # the real model, into models/: several GB of downloads and hours on a GPU
+./evaluate-microwakeword.py models/hey_alfred.json   # detection rate and false triggers on your recordings
+```
+
+- **What it does:** trains on the synthetic samples plus your reviewed clips (`backend/.recordings/validated`, and `negative` as negatives), each a set of its own once there are at least 6, so a few dozen of your clips count next to thousands of synthetic ones. It writes `hey_alfred.tflite` with the `hey_alfred.json` manifest ESPHome loads.
+- **Resuming:** an interrupted run resumes at the stage where it stopped, except the training itself, which starts over. A stage is built again when its inputs changed (the phrase, the number of samples, your clips, the augmentation settings). It doesn't train again when a model exists for the same features and settings; `--retrain` trains from scratch.
+- **The cutoff:** set `probability_cutoff` in the manifest from `evaluate-microwakeword.py`'s table.
+- **Honest numbers:** clips used in training flatter the model. Train with `--custom-samples` and `--custom-negatives` pointing at part of your clips, and evaluate with `--positives` and `--negatives` on the rest.
+- **The GPU:** TensorFlow trains on it when CUDA and cuDNN are installed on the system in versions it supports (see [TensorFlow's install page](https://www.tensorflow.org/install/pip) for TensorFlow 2.22; on Arch, `pacman -S cuda cudnn`). The script logs the GPUs it found before training and warns when there are none (then it trains on the CPU, much slower).
+- **Licenses:** the augmentation data (AudioSet, FMA, MIT impulse responses) and microWakeWord's negative spectrograms (CC BY-NC 4.0) have mixed licenses, so a model trained with them is for non-commercial personal use.
+
 ## Natural voice: Piper
 
 Without Piper, Alfred speaks with espeak-ng, which sounds robotic. [Piper](https://github.com/OHF-Voice/piper1-gpl) is a natural neural voice that runs on your machine:
@@ -221,6 +241,7 @@ Alfred downloads or builds these; none are included in the repository.
 | [llama.cpp](https://github.com/ggml-org/llama.cpp) (`llama-server`) | runs the local intent model | MIT |
 | [Ministral 3 3B Instruct](https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-GGUF) (Mistral AI) | local intent model (optional) | Apache-2.0 |
 | [ONNX Runtime](https://github.com/microsoft/onnxruntime) | running the wake word and VAD models | MIT |
+| [microWakeWord](https://github.com/kahrendt/microWakeWord) and its negative spectrograms ([kahrendt/microwakeword](https://huggingface.co/datasets/kahrendt/microwakeword)) | training the on-device wake word for ESP32 satellites (training only) | code: Apache-2.0; negative spectrograms: CC BY-NC 4.0 (non-commercial) |
 | [openWakeWord](https://github.com/dscripka/openWakeWord) | wake word feature models and training pipeline | code: Apache-2.0. Pre-trained models: **CC BY-NC-SA 4.0 (non-commercial)**. Its README doesn't say whether this covers the `melspectrogram.onnx` / `embedding_model.onnx` feature models Alfred downloads, so treat them as non-commercial. |
 | [SQLite](https://sqlite.org) via [modernc.org/sqlite](https://gitlab.com/cznic/sqlite) | the local database (timers) | SQLite: public domain; modernc.org/sqlite: BSD-3-Clause |
 | [sqlc](https://github.com/sqlc-dev/sqlc) | generates the database query code (development only) | MIT |
@@ -235,7 +256,7 @@ Alfred downloads or builds these; none are included in the repository.
 | [Piper](https://github.com/OHF-Voice/piper1-gpl) | the natural voice (optional), and synthetic samples for wake word training | GPL-3.0 (piper-tts): installed separately and run as its own program, not part of Alfred |
 | Piper voice "joe" ([rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices)) | the natural voice's default voice | trained on a CC0 dataset ([OHF-Voice/voice-datasets](https://github.com/OHF-Voice/voice-datasets)) |
 
-A wake word model you train yourself is shaped by its training data (openWakeWord's negative features, Piper voices), so check those licenses before redistributing one.
+A wake word model you train yourself is shaped by its training data (openWakeWord's negative features, microWakeWord's negative spectrograms, the augmentation data, Piper voices), so check those licenses before redistributing one.
 
 ## License
 

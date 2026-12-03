@@ -1,0 +1,22 @@
+# microWakeWord training (train-microwakeword.py, evaluate-microwakeword.py),
+# in a venv of its own. requirements-microwakeword.txt is this, resolved and
+# pinned (pip install -r requirements-microwakeword.in && pip freeze).
+# Editable: its subpackages (microwakeword/audio, layers) have no
+# __init__.py, so a regular install leaves them out (the notebook installs it
+# editable too).
+-e git+https://github.com/kahrendt/microWakeWord@4665173cd35f1cff9a61e06fc427f124766c488e#egg=microwakeword
+# audio-metadata from a fork that unpins attrs, as microWakeWord's notebook does
+audio-metadata @ git+https://github.com/whatsnowplaying/audio-metadata@d4ebb238e6a401bb1a5aaaac60c9e2b3cb30929f
+librosa
+pyyaml
+# datasets 4+ decodes audio with torchcodec (and torch); 3.x with soundfile,
+# which microWakeWord's clip loading (datasets.Audio) needs without torch
+datasets<4
+# microWakeWord writes TensorBoard summaries while training
+tensorboard
+# Imported directly by the scripts (also dependencies of the above)
+huggingface_hub
+pyarrow
+mmap_ninja
+numpy
+tensorflow

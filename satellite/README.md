@@ -8,7 +8,7 @@ code serves both kinds below. See [#54](https://github.com/Sundbassen/alfred/iss
 | Satellite | What it runs | Wake word |
 |---|---|---|
 | **Laptop / Raspberry Pi** (`make laptop`) | The Open Home Foundation's [linux-voice-assistant](https://github.com/OHF-Voice/linux-voice-assistant) (Apache-2.0), pinned to v1.1.18 (by commit) | Alfred's openWakeWord model, exported to TFLite |
-| **ESP32 speaker**, e.g. the Home Assistant Voice Preview Edition (coming) | ESPHome firmware with Alfred's configuration | a microWakeWord "hey alfred" (coming) |
+| **ESP32 speaker**, e.g. the Home Assistant Voice Preview Edition (coming) | ESPHome firmware with Alfred's configuration | a microWakeWord "hey alfred" (`trainwakeword/train-microwakeword.py`, see the main README) |
 
 ## Laptop satellite
 

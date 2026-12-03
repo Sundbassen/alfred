@@ -1,9 +1,9 @@
 # Alfred's firmware for the Home Assistant Voice Preview Edition: the
 # official Voice PE configuration (esphome/home-assistant-voice-pe, ESPHome
 # License), pinned to a commit and included as a package, with
-#   - Wi-Fi and an API encryption key from secrets.yaml (copy
-#     secrets.yaml.example), so it joins the network and talks to Alfred's
-#     hub without Home Assistant;
+#   - Wi-Fi, an API encryption key and an over-the-air update password from
+#     secrets.yaml (copy secrets.yaml.example), so it joins the network and
+#     talks to Alfred's hub without Home Assistant;
 #   - Alfred's wake word, "hey alfred" (microWakeWord, from
 #     trainwakeword/train-microwakeword.py; make voice-pe-model copies it
 #     here), in place of the stock ones: it's the only wake word.
@@ -37,9 +37,19 @@ wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
 
+# The package keeps ESPHome's reboot_timeout: with no API client (the hub)
+# for 15 minutes, the device reboots.
 api:
   encryption:
     key: !secret api_encryption_key
+
+# Without a password, anyone on the network could flash it. (The package's
+# entry is replaced: list entries in packages are added, not merged.)
+ota:
+  - id: !remove ota_esphome
+  - platform: esphome
+    id: ota_esphome
+    password: !secret ota_password
 
 micro_wake_word:
   models:
@@ -58,9 +68,13 @@ micro_wake_word:
       internal: true
 
 script:
-  # The package's version sets the stock models' cutoffs; this one sets
-  # hey_alfred's from the "Wake word sensitivity" setting, relative to the
-  # cutoff in its manifest (tuned with evaluate-microwakeword.py).
+  # The package's version sets the stock models' cutoffs, and lowers them
+  # while Home Assistant verifies the wake word on its side (wake word audio),
+  # which Alfred's hub doesn't do. This one sets hey_alfred's from the "Wake
+  # word sensitivity" setting, relative to the cutoff in its manifest (tune
+  # that with evaluate-microwakeword.py). The offsets are untuned starting
+  # points. Nothing changes the setting without Home Assistant yet, so it
+  # stays at "Slightly sensitive": the manifest's cutoff.
   - id: !remove apply_wake_word_sensitivity
   - id: apply_wake_word_sensitivity
     then:

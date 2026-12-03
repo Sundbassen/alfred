@@ -133,16 +133,22 @@ voice-pe-install:
 
 # The wake word model, copied next to the configuration from MWW_MODEL_DIR
 # when that has one (else a model put into esphome/ by hand is used).
-voice-pe-model: $(if $(wildcard $(MWW_MODEL_DIR)/hey_alfred.json),esphome/hey_alfred.json esphome/hey_alfred.tflite)
+# Compared by content, not time: a model older than the last copy counts too.
+voice-pe-model:
+	@if [ -f "$(MWW_MODEL_DIR)/hey_alfred.json" ] || [ -f "$(MWW_MODEL_DIR)/hey_alfred.tflite" ]; then \
+		for f in hey_alfred.json hey_alfred.tflite; do \
+			if [ ! -f "$(MWW_MODEL_DIR)/$$f" ]; then echo "$(MWW_MODEL_DIR) has no $$f: it needs both hey_alfred.json and hey_alfred.tflite."; exit 1; fi; \
+		done; \
+		for f in hey_alfred.json hey_alfred.tflite; do \
+			cmp -s "$(MWW_MODEL_DIR)/$$f" esphome/$$f || { echo "cp $(MWW_MODEL_DIR)/$$f esphome/$$f"; cp "$(MWW_MODEL_DIR)/$$f" esphome/$$f; } || exit 1; \
+		done; \
+	fi
 	@if [ ! -f esphome/hey_alfred.json ] || [ ! -f esphome/hey_alfred.tflite ]; then \
 		echo "No microWakeWord model in $(MWW_MODEL_DIR) or esphome/: train one (trainwakeword/train-microwakeword.py) or set MWW_MODEL_DIR."; exit 1; \
 	fi
 
-esphome/hey_alfred.json esphome/hey_alfred.tflite: esphome/%: $(MWW_MODEL_DIR)/%
-	cp $< $@
-
 esphome/secrets.yaml:
-	@echo "Copy esphome/secrets.yaml.example to esphome/secrets.yaml and fill it in."; exit 1
+	@echo "Create it from the example and fill it in: install -m 600 esphome/secrets.yaml.example esphome/secrets.yaml"; exit 1
 
 # What every ESPHome target needs.
 voice-pe-check: voice-pe-model esphome/secrets.yaml

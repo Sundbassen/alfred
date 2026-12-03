@@ -55,15 +55,15 @@ the hub's speech recognition.
 
 `esphome/voice-pe.yaml` is Alfred's firmware for the Voice PE. It's the official configuration ([esphome/home-assistant-voice-pe](https://github.com/esphome/home-assistant-voice-pe), pinned to a commit) included as a package, with:
 - your Wi-Fi;
-- an API encryption key;
-- "hey alfred" as its only wake word: the stock ones are removed, and the "Wake word sensitivity" setting works relative to the cutoff in the model's manifest.
+- an API encryption key, and a password for over-the-air updates;
+- "hey alfred" as its only wake word: the stock ones are removed.
 
-It works without Home Assistant. It isn't fully frozen: the pinned package still pulls one component and its sounds from the upstream dev branch, so builds need the network.
+It works without Home Assistant, but expects the hub: with no API client for 15 minutes it reboots. It isn't fully frozen: the pinned package still pulls one component and its sounds from the upstream dev branch, so builds need the network.
 
 ```sh
 cd satellite
 make voice-pe-install                                  # ESPHome 2026.11.2 in .deps/esphome
-install -m 600 esphome/secrets.yaml.example esphome/secrets.yaml   # then fill in Wi-Fi and a key (openssl rand -base64 32)
+install -m 600 esphome/secrets.yaml.example esphome/secrets.yaml   # then fill in Wi-Fi, the key and the update password
 make voice-pe-config                                   # validate (copies the model from trainwakeword/models)
 make voice-pe-compile                                  # build; the first build downloads ESP-IDF (~1 GB, a while)
 make voice-pe-flash DEVICE=/dev/ttyACM0                # first time over USB-C; later just make voice-pe-flash (over Wi-Fi)
@@ -71,6 +71,7 @@ make voice-pe-flash DEVICE=/dev/ttyACM0                # first time over USB-C; 
 
 - **Flashing:** `make voice-pe-flash` keeps showing the device's log afterwards: Ctrl-C to stop.
 - **The model:** train it first (`trainwakeword/train-microwakeword.py`, see the main README). To use a model from elsewhere, set `MWW_MODEL_DIR`, or put `hey_alfred.json` and `hey_alfred.tflite` into `esphome/`.
+- **Sensitivity:** set `probability_cutoff` in the model's manifest (`hey_alfred.json`, tuned with `trainwakeword/evaluate-microwakeword.py`), then compile and flash again. The device's "Wake word sensitivity" setting lowers that cutoff, but nothing changes the setting without Home Assistant yet, so it stays at the manifest's cutoff.
 - **The hub** finds the device over mDNS as `alfred-voice-<mac>`. Give it the key in `~/.config/alfred/satellites.json` (mode 0600), by that name or the device's MAC address:
 
   ```json

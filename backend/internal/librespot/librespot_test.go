@@ -127,3 +127,35 @@ func TestRunErrorKeepsLastLine(t *testing.T) {
 		t.Errorf("error %v, want librespot's last line", err)
 	}
 }
+
+func TestRunInterruptsOnCancel(t *testing.T) {
+	// When its context ends, librespot gets an interrupt (its graceful
+	// shutdown), not a kill.
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "interrupted")
+	binary := filepath.Join(dir, "librespot")
+	script := "#!/bin/sh\ntrap 'touch " + marker + "; exit 0' INT\nwhile :; do sleep 0.1; done\n"
+	if err := os.WriteFile(binary, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cache := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cache, "credentials.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		Run(ctx, Config{Binary: binary, CacheDir: cache}, "Alfred Kitchen", io.Discard)
+	}()
+	time.Sleep(300 * time.Millisecond) // running
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run didn't return when its context ended")
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Error("librespot wasn't interrupted")
+	}
+}

@@ -311,3 +311,39 @@ func TestMusicPacingStartsOverAfterAStall(t *testing.T) {
 		t.Errorf("1 s of music after a stall taken in %v, want about real time", took)
 	}
 }
+
+func TestMusicHeldWriteEndsWithTheHub(t *testing.T) {
+	// The satellite never listens; the hub stops while a write is held.
+	d := esphometest.StartWith(t, esphometest.Options{Name: "kitchen"})
+	rx := make(fakeReceiver, 1)
+	_, stop := runHubCancel(t, Config{Satellites: []esphome.Config{{Address: d.Addr()}}, Receiver: rx.run})
+	run := wantReceiver(t, rx)
+	wrote := make(chan struct{})
+	go func() { _, _ = run.w.Write(pcm(20 * time.Millisecond)); close(wrote) }()
+	wantPlay(t, d)
+	began := time.Now()
+	stop()
+	select {
+	case <-wrote:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the held write didn't return when the hub stopped")
+	}
+	if took := time.Since(began); took > musicJoinWait/2 {
+		t.Errorf("the held write took %v after the hub stopped", took)
+	}
+}
+
+func TestMusicPlayAfterStop(t *testing.T) {
+	// Music stops and starts again: the new stream's play comes after the
+	// old one's STOP.
+	musicJoinWait, musicIdle = 100*time.Millisecond, 200*time.Millisecond
+	t.Cleanup(func() { musicJoinWait, musicIdle = 5*time.Second, 1500*time.Millisecond })
+	_, d, _, run := startMusic(t)
+	go play(run.w, 40*time.Millisecond)
+	first := wantPlay(t, d)
+	wantStop(t, d)
+	go play(run.w, 40*time.Millisecond)
+	if second := wantPlay(t, d); second == first {
+		t.Errorf("the new music plays the old stream %s", second)
+	}
+}

@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"gitlab.com/tozd/go/errors"
@@ -128,6 +129,10 @@ func runOnce(ctx context.Context, cfg Config, name string, w io.Writer, logger *
 	// leaving Spotify cleanly); killed after WaitDelay. w may hold a write
 	// for a few seconds (the hub waits for its satellite to listen).
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+	// Its own process group: a Ctrl-C in the hub's terminal doesn't reach it
+	// as well, which would make its graceful shutdown give up (a second
+	// interrupt). Linux, like the rest of Alfred.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = 8 * time.Second
 	if err := cmd.Run(); err != nil {
 		if line := logs.lastLine(); line != "" {

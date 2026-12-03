@@ -65,7 +65,7 @@ type speaker struct {
 	stream    *stream  // the music playing; nil while idle
 	waiting   bool     // the stream waits for its listener (musicJoinWait)
 	lastWrite time.Time
-	start     time.Time // when the stream's next byte after sent is due, minus sent
+	start     time.Time // the pacing clock's origin: the n-th byte since start is due at start + n/musicBytesPS
 	sent      int64     // bytes written since start
 }
 
@@ -140,19 +140,27 @@ func (sp *speaker) watch(ctx context.Context, st *stream) {
 			return
 		case <-t.C:
 		}
-		sp.mu.Lock()
-		if sp.stream != st {
-			sp.mu.Unlock()
+		switch over, idle := sp.idle(st); {
+		case over:
 			return
+		case !idle:
+			continue
 		}
-		if sp.waiting || time.Since(sp.lastWrite) < musicIdle {
+		// Idle: take the command order first (a play in flight may hold it
+		// for seconds, so not under sp.mu, which playback needs), then
+		// check again.
+		sp.commands.Lock()
+		sp.mu.Lock()
+		if sp.stream != st || sp.waiting || time.Since(sp.lastWrite) < musicIdle {
 			sp.mu.Unlock()
+			sp.commands.Unlock()
 			continue
 		}
 		sp.stream = nil
 		s := sp.session
-		sp.commands.Lock() // a new stream's play goes out after this STOP
 		sp.mu.Unlock()
+		// A Write from now on starts a new stream, whose play waits for this
+		// STOP (it takes sp.commands).
 		sp.logger.Info("🎵 Music stopped on satellite")
 		st.close()
 		sp.hub.media.removeStream(st)
@@ -160,6 +168,17 @@ func (sp *speaker) watch(ctx context.Context, st *stream) {
 		sp.commands.Unlock()
 		return
 	}
+}
+
+// idle reports whether st is still the speaker's stream (over if not) and
+// whether the receiver has stopped writing to it (not counting the hold).
+func (sp *speaker) idle(st *stream) (over, idle bool) {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.stream != st {
+		return true, false
+	}
+	return false, !sp.waiting && time.Since(sp.lastWrite) >= musicIdle
 }
 
 // attach makes s the speaker's connection; music already playing starts on

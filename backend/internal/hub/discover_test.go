@@ -34,6 +34,14 @@ func (f fakeDiscovery) discover(ctx context.Context, found func(esphome.Service)
 // ends.
 func runHub(t *testing.T, cfg Config) *Hub {
 	t.Helper()
+	h, _ := runHubCancel(t, cfg)
+	return h
+}
+
+// runHubCancel runs a hub like runHub, and returns a func that stops it
+// and waits for Run to return.
+func runHubCancel(t *testing.T, cfg Config) (*Hub, func()) {
+	t.Helper()
 	cfg.MediaAddr = "127.0.0.1:0"
 	cfg.Synthesizer = fakeSynth{}
 	cfg.NewSilenceDetector = func() (voice.SilenceDetector, error) { return zeroSilence{}, nil }
@@ -47,15 +55,19 @@ func runHub(t *testing.T, cfg Config) *Hub {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- h.Run(ctx, newAssistant(), &fakeTranscriber{}) }()
-	t.Cleanup(func() {
-		cancel()
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("Run didn't return after cancel")
-		}
-	})
-	return h
+	var once sync.Once
+	stop := func() {
+		once.Do(func() {
+			cancel()
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Error("Run didn't return after cancel")
+			}
+		})
+	}
+	t.Cleanup(stop)
+	return h, stop
 }
 
 func found(d *esphometest.Device) esphome.Service {

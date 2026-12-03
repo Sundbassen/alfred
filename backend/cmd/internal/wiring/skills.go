@@ -23,6 +23,7 @@ import (
 	"github.com/sundbassen/alfred/internal/llm/ministral"
 	"github.com/sundbassen/alfred/internal/platform/fault"
 	"github.com/sundbassen/alfred/internal/store"
+	"github.com/sundbassen/alfred/internal/voice/tts/piper"
 	"github.com/sundbassen/alfred/skills/answer"
 	"github.com/sundbassen/alfred/skills/clock"
 	"github.com/sundbassen/alfred/skills/clock/clockstore"
@@ -57,6 +58,8 @@ type Config struct {
 	// IntentModel is the local model recognizing what the phrase
 	// templates miss; a missing model file disables it.
 	IntentModel IntentModelConfig
+	// Piper is Alfred's natural voice (StartVoice); without it, espeak-ng.
+	Piper piper.Config
 }
 
 // IntentModelConfig configures the local intent model (llama-server).
@@ -84,6 +87,8 @@ type IntentModelConfig struct {
 //	ALFRED_HUB_MEDIA_ADDR      cmd/hub: where satellites fetch reply audio and music from (default :7301)
 //	ALFRED_LIBRESPOT           cmd/hub: librespot binary, the satellites' Spotify Connect receivers (default: librespot on PATH; missing: no music on satellites)
 //	ALFRED_LIBRESPOT_CACHE     cmd/hub: librespot's login from make librespot-login (default ~/.config/alfred/librespot)
+//	ALFRED_PIPER_PYTHON        python of Piper's virtualenv (default .deps/piper/bin/python; set by make; missing: espeak-ng voice)
+//	ALFRED_PIPER_VOICE         Piper voice model (default models/piper/en_US-joe-medium.onnx, from ./download-model.sh --tts)
 //	ALFRED_LLAMA_SERVER        llama-server binary (default .deps/llama.cpp/build-server/bin/llama-server; set by make)
 //	ALFRED_INTENT_MODEL_FILE   local intent model (default models/llm/<Ministral GGUF>; missing: no model tier)
 //	ALFRED_INTENT_MODEL_THREADS  CPU threads for the model (default 4)
@@ -110,6 +115,10 @@ func ConfigFromEnv() Config {
 			Device:    envOr("ALFRED_SPOTIFY_DEVICE", "Alfred"),
 		},
 		Volume: volumeservice.WpctlConfig{Path: envOr("ALFRED_WPCTL", volumeservice.WpctlPath())},
+		Piper: piper.Config{
+			Python: envOr("ALFRED_PIPER_PYTHON", filepath.Join(".deps", "piper", "bin", "python")),
+			Voice:  envOr("ALFRED_PIPER_VOICE", filepath.Join("models", "piper", "en_US-joe-medium.onnx")),
+		},
 		IntentModel: IntentModelConfig{
 			Server:    envOr("ALFRED_LLAMA_SERVER", ".deps/llama.cpp/build-server/bin/llama-server"),
 			ModelFile: envOr("ALFRED_INTENT_MODEL_FILE", filepath.Join("models", "llm", ministral.ModelFile)),

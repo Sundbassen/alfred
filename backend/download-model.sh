@@ -103,3 +103,34 @@ if [ "$1" = "--llm" ]; then
         fi
     fi
 fi
+
+# Piper voice (opt-in, ~63 MB): ./download-model.sh --tts
+# "joe" (en_US, medium), trained on a CC0 dataset, from rhasspy/piper-voices
+# pinned to a repo revision and checked by sha256. Needs Piper >= 1.5
+# (make install-piper).
+download_voice_file() {
+    local name="$1" sha256="$2"
+    local file="${TTS_DIR}/${name}"
+    if [ -f "${file}" ]; then
+        echo "Voice file already exists: ${file}"
+        return 0
+    fi
+    echo "Downloading Piper voice file ${name}"
+    if curl -fL -o "${file}.part" "${TTS_BASE}/${name}" &&
+        echo "${sha256}  ${file}.part" | sha256sum -c - &&
+        mv "${file}.part" "${file}"; then
+        echo "Downloaded ${file}"
+    else
+        echo "Failed to download or verify ${file} (partial file: ${file}.part)"
+        exit 1
+    fi
+}
+
+if [ "$1" = "--tts" ]; then
+    TTS_DIR="${MODEL_DIR}/piper"
+    TTS_REV="670c4b326e8dfbdbbe6c14a9c5f56d4bb93dcd05"
+    TTS_BASE="https://huggingface.co/rhasspy/piper-voices/resolve/${TTS_REV}/en/en_US/joe/medium"
+    mkdir -p "${TTS_DIR}"
+    download_voice_file en_US-joe-medium.onnx abf4b998e34045cbd00eaf050de2de620f81ded6eb8b85a24b022a1c2b3f08d2
+    download_voice_file en_US-joe-medium.onnx.json 9b91a652090ffa8a49e36569afa9acc8ead2b3a22a950e8e6ca11914f3e85d56
+fi

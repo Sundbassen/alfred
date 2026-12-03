@@ -22,7 +22,7 @@ speech-to-text ─ whisper.cpp (base.en), biased toward the known command phrase
 command matching ─ normalization + token overlap against each command's phrases
    │
    ▼
-reply ─────── espeak-ng (a natural voice is planned: #5)
+reply ─────── Piper, a natural local voice (optional; espeak-ng otherwise)
 ```
 
 When Alfred asks something back ("You have 2 timers. Which one?", "Should I create it?"), it listens for the answer for a few seconds without the wake word. Questions no command covers (three words or more: sums, unit conversions, general knowledge) go to the local model, which answers only when it's confident ("I'm not sure about that." otherwise); a cloud model for what it can't answer is planned ([#2](https://github.com/Sundbassen/alfred/issues/2)). Anything else gets "Sorry, I didn't catch that."
@@ -31,8 +31,8 @@ When Alfred asks something back ("You have 2 timers. Which one?", "Should I crea
 
 - Linux (the mic goes through [miniaudio](https://miniaud.io/) via malgo; developed on Manjaro with PipeWire)
 - Go ≥ 1.27, a C/C++ toolchain, cmake, git, curl (coming from Go 1.25, run `make install` again: it leaves llama.cpp's packaging specs out, which Go 1.27 refuses to build next to)
-- `espeak-ng` for spoken replies (or run with `-tts none`)
-- `paplay` (PulseAudio or PipeWire's pulse utilities; `libpulse` on Arch) for the timer chime; without it timers only speak
+- `espeak-ng` for spoken replies (or run with `-tts none`), unless you set up the natural voice ([Piper](#natural-voice-piper))
+- `paplay` (PulseAudio or PipeWire's pulse utilities; `libpulse` on Arch) for the timer chime and the Piper voice in `./alfred`; without it timers only speak, and `./alfred` speaks with espeak-ng (the hub doesn't need it)
 - `wpctl` (WirePlumber) for the volume commands (or point `ALFRED_WPCTL` at it); without it they're left out
 - `pw-play` (PipeWire) for the review tool
 - Python 3.11 and, ideally, an NVIDIA GPU for training the wake word model
@@ -73,7 +73,7 @@ make replay WAV=file.wav  # run a recorded wav (16 kHz mono s16) through the pip
 make test                 # tests with the right cgo flags (models optional; tests skip without them)
 ```
 
-Flags for `./alfred`: `-vad rms|silero` (silence detector), `-tts espeak|none`, `-save`, `-near-miss 0.005` (with `-save`: the score from which an undetected utterance counts as a near miss), `-v` (verbose; the stats are what you tune the silence and wake word thresholds with).
+Flags for `./alfred`: `-vad rms|silero` (silence detector), `-tts auto|piper|espeak|none` (`auto`: Piper if installed, else espeak-ng), `-save`, `-near-miss 0.005` (with `-save`: the score from which an undetected utterance counts as a near miss), `-v` (verbose; the stats are what you tune the silence and wake word thresholds with).
 
 ### Improving the wake word
 
@@ -93,6 +93,19 @@ Reviewed clips feed back into training:
 ```
 
 The measurement protocol is in [#3](https://github.com/Sundbassen/alfred/issues/3).
+
+## Natural voice: Piper
+
+Without Piper, Alfred speaks with espeak-ng, which sounds robotic. [Piper](https://github.com/OHF-Voice/piper1-gpl) is a natural neural voice that runs on your machine:
+
+```sh
+cd backend
+make install-piper         # a virtualenv with piper-tts in .deps/piper (needs Python 3.9-3.13)
+./download-model.sh --tts  # the "joe" voice (en_US, ~63 MB)
+make run                   # or make hub-run: both use Piper when it's installed
+```
+
+Alfred runs Piper's HTTP server as a child process and asks it for each reply (loading the voice takes ~0.5 s at startup; a reply a fraction of a second). Without it, Alfred speaks with espeak-ng and logs why. `ALFRED_PIPER_VOICE` picks another [Piper voice](https://huggingface.co/rhasspy/piper-voices) (its `.onnx` with the `.onnx.json` next to it; check its license in its model card), `ALFRED_PIPER_PYTHON` another Piper install, and `-tts` forces a voice.
 
 ## Local intent model (optional)
 
@@ -219,7 +232,8 @@ Alfred downloads or builds these; none are included in the repository.
 | [Silero VAD](https://github.com/snakers4/silero-vad) | optional silence detector | MIT |
 | [miniaudio](https://miniaud.io/) via [malgo](https://github.com/gen2brain/malgo) | microphone | miniaudio: public domain / MIT-0; malgo: Unlicense |
 | [librespot](https://github.com/librespot-org/librespot) | the hub's Spotify Connect receivers for satellites (optional, installed separately, unofficial, needs Premium) | MIT |
-| [Piper](https://github.com/rhasspy/piper) | synthetic samples (training only) | GPL-3.0 (piper-tts), not distributed with Alfred |
+| [Piper](https://github.com/OHF-Voice/piper1-gpl) | the natural voice (optional), and synthetic samples for wake word training | GPL-3.0 (piper-tts): installed separately and run as its own program, not part of Alfred |
+| Piper voice "joe" ([rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices)) | the natural voice's default voice | trained on a CC0 dataset ([OHF-Voice/voice-datasets](https://github.com/OHF-Voice/voice-datasets)) |
 
 A wake word model you train yourself is shaped by its training data (openWakeWord's negative features, Piper voices), so check those licenses before redistributing one.
 

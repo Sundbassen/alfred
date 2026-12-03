@@ -62,6 +62,10 @@ cd backend
 make hub-run   # V=1 for debug logs
 ```
 
+The hub speaks with Piper when it's installed (see the main README's
+[natural voice](../README.md#natural-voice-piper) section), else espeak-ng;
+`-tts piper|espeak` forces one.
+
 It logs `Found ESPHome device name=… address=…` for each device it finds, and
 keeps every one that has a voice assistant. Other ESPHome devices on the network
 (smart plugs and the like) are connected to once and then left alone. When a

@@ -32,7 +32,7 @@ When Alfred asks something back ("You have 2 timers. Which one?", "Should I crea
 - Linux (the mic goes through [miniaudio](https://miniaud.io/) via malgo; developed on Manjaro with PipeWire)
 - Go ≥ 1.27, a C/C++ toolchain, cmake, git, curl (coming from Go 1.25, run `make install` again: it leaves llama.cpp's packaging specs out, which Go 1.27 refuses to build next to)
 - `espeak-ng` for spoken replies (or run with `-tts none`), unless you set up the natural voice ([Piper](#natural-voice-piper))
-- `paplay` (PulseAudio or PipeWire's pulse utilities; `libpulse` on Arch) for the timer chime; without it timers only speak
+- `paplay` (PulseAudio or PipeWire's pulse utilities; `libpulse` on Arch) for the timer chime and the Piper voice in `./alfred`; without it timers only speak, and `./alfred` speaks with espeak-ng (the hub doesn't need it)
 - `wpctl` (WirePlumber) for the volume commands (or point `ALFRED_WPCTL` at it); without it they're left out
 - `pw-play` (PipeWire) for the review tool
 - Python 3.11 and, ideally, an NVIDIA GPU for training the wake word model

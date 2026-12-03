@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"gitlab.com/tozd/go/errors"
@@ -95,10 +96,17 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 	go func() {
 		err := cmd.Wait() // waits for the output too
 		close(s.exited)
-		// Expected: Close, a failed start (Start reports it), or a signal
-		// (Ctrl-C reaches it too: it shares Alfred's process group).
+		// Expected: Close, a failed start (Start reports it), Ctrl-C (it
+		// shares Alfred's process group; Piper exits 0) or SIGTERM (e.g.
+		// systemd stopping Alfred). A crash: an error exit, or another
+		// signal (a segfault, the OOM killer).
 		var exit *exec.ExitError
-		crashed := errors.As(err, &exit) && exit.ExitCode() > 0
+		crashed := false
+		if errors.As(err, &exit) {
+			ws, _ := exit.Sys().(syscall.WaitStatus)
+			crashed = exit.ExitCode() > 0 ||
+				ws.Signaled() && ws.Signal() != syscall.SIGINT && ws.Signal() != syscall.SIGTERM
+		}
 		if s.closing.Load() || !s.ready.Load() || !crashed {
 			logger.Debug("Piper exited", slog.Any("error", err))
 			return
@@ -136,7 +144,9 @@ func (s *Server) waitReady(ctx context.Context, timeout time.Duration) error {
 			return errors.Prefix(errors.WithMessage(ctx.Err(), "Piper didn't get ready"), fault.ErrServiceUnavailable)
 		case <-time.After(200 * time.Millisecond):
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.baseURL+"/voices", nil)
+		// /info: up as soon as the server is (after the voice loaded), and
+		// unlike /voices it reads no voice files.
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.baseURL+"/info", nil)
 		if err != nil {
 			return errors.WithStack(err)
 		}

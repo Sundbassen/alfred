@@ -68,6 +68,12 @@ func run(vad, ttsEngine string, verbose bool, logger *slog.Logger) error {
 	}
 
 	synth, closeVoice, err := wiring.StartVoice(ctx, cfg, ttsEngine, logger)
+	if ctx.Err() != nil { // interrupted while starting up: not a failure
+		if closeVoice != nil {
+			closeVoice()
+		}
+		return nil
+	}
 	if err != nil {
 		return err
 	}

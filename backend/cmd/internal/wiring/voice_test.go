@@ -3,6 +3,7 @@ package wiring
 import (
 	"context"
 	"log/slog"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
@@ -23,6 +24,13 @@ func TestStartVoice(t *testing.T) {
 	if _, _, err := StartVoice(ctx, missing, "festival", logger); !errors.Is(err, fault.ErrInvalidValue) {
 		t.Errorf("an unknown voice: %v, want ErrInvalidValue", err)
 	}
+	// Stopping (Ctrl-C while Piper loads): no fallback to espeak-ng.
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	failing := Config{Piper: piper.Config{Python: "/bin/false", Voice: voiceFiles(t)}}
+	if synth, _, err := StartVoice(cancelled, failing, "auto", logger); err == nil || synth != nil {
+		t.Errorf("auto while stopping: %v, %v; want an error and no voice", synth, err)
+	}
 	if _, err := exec.LookPath("espeak-ng"); err != nil {
 		t.Skip("espeak-ng not installed")
 	}
@@ -34,4 +42,16 @@ func TestStartVoice(t *testing.T) {
 	if _, ok := synth.(*espeak.Espeak); !ok {
 		t.Errorf("auto without Piper: %T, want espeak-ng", synth)
 	}
+}
+
+// voiceFiles writes an (empty) voice and its config, returning the voice.
+func voiceFiles(t *testing.T) string {
+	t.Helper()
+	voice := filepath.Join(t.TempDir(), "voice.onnx")
+	for _, f := range []string{voice, voice + ".json"} {
+		if err := os.WriteFile(f, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return voice
 }

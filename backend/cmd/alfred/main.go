@@ -61,6 +61,12 @@ func run(o options, logger *slog.Logger) error {
 		logger.Warn("No chime for timers (install paplay)", slog.String("error", err.Error()))
 	}
 	speaker, closeVoice, err := newSpeaker(ctx, o.tts, cfg, player, logger)
+	if ctx.Err() != nil { // interrupted while starting up: not a failure
+		if closeVoice != nil {
+			closeVoice()
+		}
+		return nil
+	}
 	if err != nil {
 		return errors.WithMessage(err, "create speaker")
 	}

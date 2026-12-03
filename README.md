@@ -94,6 +94,21 @@ Reviewed clips feed back into training:
 
 The measurement protocol is in [#3](https://github.com/Sundbassen/alfred/issues/3).
 
+### Wake word for ESP32 satellites (microWakeWord)
+
+ESP32 satellites such as the Home Assistant Voice Preview Edition detect the wake word on the device with [microWakeWord](https://github.com/kahrendt/microWakeWord) (Apache-2.0), a different kind of model from the openWakeWord one above. `trainwakeword/train-microwakeword.py` trains "hey alfred" for it: a scripted version of microWakeWord's training notebook, in a virtualenv of its own:
+
+```sh
+cd trainwakeword
+python3.11 -m venv microvenv && . microvenv/bin/activate
+pip install -r requirements-microwakeword.txt
+./train-microwakeword.py --output ./models --smoke   # minutes: checks every stage runs (the model is no good)
+./train-microwakeword.py --output ./models           # the real model: several GB of downloads and hours on a GPU
+./evaluate-microwakeword.py models/hey_alfred.json   # detection rate and false triggers on your recordings
+```
+
+It generates samples with Piper (using the openWakeWord environment's `pythonvenv`), adds your reviewed clips (`backend/.recordings/validated`, and `negative` as negatives), and writes `hey_alfred.tflite` with the `hey_alfred.json` manifest ESPHome loads. Set `probability_cutoff` in the manifest from `evaluate-microwakeword.py`'s table. Clips used in training flatter the model: for honest numbers, train with `--custom-samples` pointing at part of your clips and evaluate with `--positives` on the rest. The augmentation data (AudioSet, FMA, MIT impulse responses) has mixed licenses, so a model trained with it is for non-commercial personal use.
+
 ## Natural voice: Piper
 
 Without Piper, Alfred speaks with espeak-ng, which sounds robotic. [Piper](https://github.com/OHF-Voice/piper1-gpl) is a natural neural voice that runs on your machine:

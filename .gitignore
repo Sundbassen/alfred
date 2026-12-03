@@ -18,8 +18,11 @@ backend/reviewrecordings
 # --- Satellites: linux-voice-assistant, exported wake word (satellite/) ---
 satellite/.deps/
 
-# --- Python training environment (trainwakeword/) ---
+# --- Python training environments and output (trainwakeword/) ---
 trainwakeword/pythonvenv/
+trainwakeword/microvenv
+trainwakeword/microwakeword-work*/
+trainwakeword/models/
 __pycache__/
 *.pyc
 

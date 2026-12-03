@@ -1,0 +1,44 @@
+# Alfred's firmware for the Home Assistant Voice Preview Edition: the
+# official Voice PE configuration (esphome/home-assistant-voice-pe, ESPHome
+# License), pinned to a commit and included as a package, with
+#   - Wi-Fi and an API encryption key from secrets.yaml (copy
+#     secrets.yaml.example), so it joins the network and talks to Alfred's
+#     hub without Home Assistant;
+#   - Alfred's wake word, "hey alfred" (microWakeWord, from
+#     trainwakeword/train-microwakeword.py; make voice-pe-model copies it
+#     here), next to the stock ones.
+#
+#   make voice-pe-config    # validate
+#   make voice-pe-compile   # build the firmware (no device needed)
+#   make voice-pe-flash     # flash it: over USB-C the first time, then over Wi-Fi
+#
+# The hub then finds it over mDNS (as alfred-voice-<mac>) and connects with
+# the key: put it in ~/.config/alfred/satellites.json (see satellite/README.md).
+
+substitutions:
+  name: alfred-voice
+  friendly_name: Alfred Voice
+
+packages:
+  voice_pe:
+    url: https://github.com/esphome/home-assistant-voice-pe
+    ref: c16a4d010f39b06e6b14ef9aea85e2f5f280e20a
+    files: [home-assistant-voice.yaml]
+    refresh: 1d
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+api:
+  encryption:
+    key: !secret api_encryption_key
+
+micro_wake_word:
+  models:
+    - model: hey_alfred.json
+      id: hey_alfred

@@ -95,3 +95,57 @@ laptop: $(if $(wildcard $(WAKE_MODEL_ONNX)),laptop-model) $(filter $(SILENCE),$(
 		--wakeup-sound "$(WAKE_SOUND_FILE)" \
 		$(if $(filter 0,$(LISTEN_DURING_CHIME)),,--listen-during-wake-sound) \
 		$(if $(DEBUG),--debug)
+
+# --- ESP32 satellites: the Home Assistant Voice Preview Edition -------------
+#
+# esphome/voice-pe.yaml is Alfred's firmware for it: the official Voice PE
+# configuration, pinned, with Wi-Fi, an API encryption key and the "hey
+# alfred" microWakeWord model.
+#
+#   make voice-pe-install   # ESPHome (pinned) in a virtualenv in .deps/esphome
+#   make voice-pe-config    # validate the configuration
+#   make voice-pe-compile   # build the firmware (no device needed; the first build downloads its toolchain)
+#   make voice-pe-flash     # flash it: DEVICE=/dev/ttyACM0 over USB-C the first time, then over Wi-Fi
+
+.PHONY: voice-pe-install voice-pe-model voice-pe-check voice-pe-config voice-pe-compile voice-pe-flash
+
+ESPHOME_VERSION := 2026.11.2
+ESPHOME_VENV := $(DEPS_DIR)/esphome
+ESPHOME := $(ESPHOME_VENV)/bin/esphome
+VOICE_PE := esphome/voice-pe.yaml
+# The trained microWakeWord model (trainwakeword/train-microwakeword.py).
+MWW_MODEL_DIR ?= $(CURDIR)/../trainwakeword/models
+# Where to flash: a serial port for the first flash, else the device's
+# address (ESPHome finds it by name otherwise).
+DEVICE ?=
+
+voice-pe-install:
+	@py=$$(for v in python3.14 python3.13 python3.12; do command -v $$v && break; done); \
+	if [ -z "$$py" ]; then echo "ESPHome needs Python 3.12-3.15"; exit 1; fi; \
+	"$$py" -m venv $(ESPHOME_VENV) && $(ESPHOME_VENV)/bin/pip install -q "esphome==$(ESPHOME_VERSION)"
+	@echo "ESPHome $(ESPHOME_VERSION) installed in $(ESPHOME_VENV)"
+
+# The wake word model, copied next to the configuration.
+voice-pe-model: esphome/hey_alfred.json esphome/hey_alfred.tflite
+
+esphome/hey_alfred.json esphome/hey_alfred.tflite: esphome/%: $(MWW_MODEL_DIR)/%
+	cp $< $@
+
+$(MWW_MODEL_DIR)/hey_alfred.json $(MWW_MODEL_DIR)/hey_alfred.tflite:
+	@echo "No microWakeWord model in $(MWW_MODEL_DIR): train one (trainwakeword/train-microwakeword.py) or set MWW_MODEL_DIR."; exit 1
+
+esphome/secrets.yaml:
+	@echo "Copy esphome/secrets.yaml.example to esphome/secrets.yaml and fill it in."; exit 1
+
+# What every ESPHome target needs.
+voice-pe-check: voice-pe-model esphome/secrets.yaml
+	@if [ ! -x "$(ESPHOME)" ]; then echo "Run make voice-pe-install first."; exit 1; fi
+
+voice-pe-config: voice-pe-check
+	$(ESPHOME) config $(VOICE_PE) > /dev/null && echo "$(VOICE_PE) is valid"
+
+voice-pe-compile: voice-pe-check
+	$(ESPHOME) compile $(VOICE_PE)
+
+voice-pe-flash: voice-pe-check
+	$(ESPHOME) run $(VOICE_PE) $(if $(DEVICE),--device $(DEVICE))

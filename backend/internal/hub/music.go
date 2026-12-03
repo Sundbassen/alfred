@@ -209,6 +209,15 @@ func (sp *speaker) play(ctx context.Context, s *session, st *stream) {
 	}
 	sp.commands.Lock()
 	defer sp.commands.Unlock()
+	// It may have waited behind a STOP: play only the stream that's current
+	// on the connection that's current (a stale play would switch the
+	// satellite to an ended stream).
+	sp.mu.Lock()
+	current := sp.stream == st && sp.session == s
+	sp.mu.Unlock()
+	if !current {
+		return
+	}
 	ctx, cancel := context.WithTimeout(ctx, musicCommandTimeout)
 	defer cancel()
 	playing := esphomepb.MediaPlayerState_MEDIA_PLAYER_STATE_PLAYING

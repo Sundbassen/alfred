@@ -107,8 +107,8 @@ is one for each satellite: it runs a [librespot](https://github.com/librespot-or
 satellite's media player. "Play some jazz" plays on the satellite that heard
 it; "pause", "next" and the rest go to whatever is playing, wherever you say
 them. The Spotify apps show each satellite as a speaker. A satellite without a
-media player gets no receiver. Replies and timers
-duck the music (the satellite does that). Setup, once:
+media player gets no receiver. Replies and timers duck the music (the
+satellite does that). Setup, once:
 
 ```sh
 pacman -S librespot     # or set ALFRED_LIBRESPOT to its binary
@@ -123,9 +123,8 @@ on your own machine, or log in on a machine with a browser and copy its
 
 The login is cached in `~/.config/alfred/librespot` (`ALFRED_LIBRESPOT_CACHE`)
 and shared by all satellites (each receiver runs with its own copy): one
-household account. A Spotify account plays
-on one device at a time, so different music in two rooms at once needs two
-accounts. The music skill itself still needs its own login (`make
+household account. A Spotify account plays on one device at a time, so
+different music in two rooms at once needs two accounts. The music skill itself still needs its own login (`make
 spotify-login`, see the main README). Without librespot or its login, the hub
 logs that music on satellites is off and plays on `ALFRED_SPOTIFY_DEVICE`
 instead.

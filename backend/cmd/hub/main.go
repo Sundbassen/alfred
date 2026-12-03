@@ -47,7 +47,9 @@ func main() {
 var errNoSatellites = errors.Base("no satellites: discovery is off (ALFRED_SATELLITE_DISCOVERY) and ALFRED_SATELLITES is empty (see satellite/README.md)")
 
 func run(vad string, verbose bool, logger *slog.Logger) error {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	// SIGHUP too (a closed terminal, a dropped ssh): the receivers run in
+	// their own process groups and only stop when the hub stops them.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 
 	cfg := wiring.ConfigFromEnv()

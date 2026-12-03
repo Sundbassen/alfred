@@ -347,3 +347,50 @@ func TestMusicPlayAfterStop(t *testing.T) {
 		t.Errorf("the new music plays the old stream %s", second)
 	}
 }
+
+func TestMusicPlayWaitsForCommandsInFlight(t *testing.T) {
+	// A media player command in flight (e.g. the previous stream's STOP)
+	// holds the new stream's play until it's done.
+	musicJoinWait = 100 * time.Millisecond
+	t.Cleanup(func() { musicJoinWait = 5 * time.Second })
+	h, d, _, run := startMusic(t)
+	var sp *speaker
+	deadline := time.Now().Add(3 * time.Second)
+	for sp == nil {
+		h.mu.Lock()
+		for _, s := range h.speakers {
+			sp = s
+		}
+		h.mu.Unlock()
+		if time.Now().After(deadline) {
+			t.Fatal("no speaker")
+		}
+	}
+	sp.commands.Lock() // a command in flight
+	go play(run.w, 40*time.Millisecond)
+	wantNoPlay(t, d, "a command was in flight")
+	sp.commands.Unlock()
+	wantPlay(t, d)
+}
+
+func TestMusicStalePlayIsDropped(t *testing.T) {
+	// A play that waited behind the STOP of its own stream isn't sent: the
+	// satellite isn't switched to an ended stream.
+	musicJoinWait, musicIdle = 100*time.Millisecond, 200*time.Millisecond
+	t.Cleanup(func() { musicJoinWait, musicIdle = 5*time.Second, 1500*time.Millisecond })
+	h, d, _, run := startMusic(t)
+	go play(run.w, 40*time.Millisecond)
+	wantPlay(t, d)
+	var sp *speaker
+	h.mu.Lock()
+	for _, s := range h.speakers {
+		sp = s
+	}
+	h.mu.Unlock()
+	sp.mu.Lock()
+	st, s := sp.stream, sp.session
+	sp.mu.Unlock()
+	wantStop(t, d) // the stream ended
+	sp.play(context.Background(), s, st)
+	wantNoPlay(t, d, "its stream had ended")
+}

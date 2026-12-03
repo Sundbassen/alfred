@@ -100,7 +100,7 @@ laptop: $(if $(wildcard $(WAKE_MODEL_ONNX)),laptop-model) $(filter $(SILENCE),$(
 #
 # esphome/voice-pe.yaml is Alfred's firmware for it: the official Voice PE
 # configuration, pinned, with Wi-Fi, an API encryption key and the "hey
-# alfred" microWakeWord model.
+# alfred" microWakeWord model as its only wake word.
 #
 #   make voice-pe-install   # ESPHome (pinned) in a virtualenv in .deps/esphome
 #   make voice-pe-config    # validate the configuration
@@ -109,6 +109,8 @@ laptop: $(if $(wildcard $(WAKE_MODEL_ONNX)),laptop-model) $(filter $(SILENCE),$(
 
 .PHONY: voice-pe-install voice-pe-model voice-pe-check voice-pe-config voice-pe-compile voice-pe-flash
 
+# Pinned; its own Python dependencies are version ranges, so the install
+# isn't fully frozen.
 ESPHOME_VERSION := 2026.11.2
 ESPHOME_VENV := $(DEPS_DIR)/esphome
 ESPHOME := $(ESPHOME_VENV)/bin/esphome
@@ -120,19 +122,24 @@ MWW_MODEL_DIR ?= $(CURDIR)/../trainwakeword/models
 DEVICE ?=
 
 voice-pe-install:
-	@py=$$(for v in python3.14 python3.13 python3.12; do command -v $$v && break; done); \
+	@py=$$(for v in python3.15 python3.14 python3.13 python3.12 python3; do \
+		if command -v $$v >/dev/null && $$v -c 'import sys; sys.exit(not (3, 12) <= sys.version_info[:2] < (3, 16))'; then \
+			command -v $$v; break; \
+		fi; \
+	done); \
 	if [ -z "$$py" ]; then echo "ESPHome needs Python 3.12-3.15"; exit 1; fi; \
 	"$$py" -m venv $(ESPHOME_VENV) && $(ESPHOME_VENV)/bin/pip install -q "esphome==$(ESPHOME_VERSION)"
 	@echo "ESPHome $(ESPHOME_VERSION) installed in $(ESPHOME_VENV)"
 
-# The wake word model, copied next to the configuration.
-voice-pe-model: esphome/hey_alfred.json esphome/hey_alfred.tflite
+# The wake word model, copied next to the configuration from MWW_MODEL_DIR
+# when that has one (else a model put into esphome/ by hand is used).
+voice-pe-model: $(if $(wildcard $(MWW_MODEL_DIR)/hey_alfred.json),esphome/hey_alfred.json esphome/hey_alfred.tflite)
+	@if [ ! -f esphome/hey_alfred.json ] || [ ! -f esphome/hey_alfred.tflite ]; then \
+		echo "No microWakeWord model in $(MWW_MODEL_DIR) or esphome/: train one (trainwakeword/train-microwakeword.py) or set MWW_MODEL_DIR."; exit 1; \
+	fi
 
 esphome/hey_alfred.json esphome/hey_alfred.tflite: esphome/%: $(MWW_MODEL_DIR)/%
 	cp $< $@
-
-$(MWW_MODEL_DIR)/hey_alfred.json $(MWW_MODEL_DIR)/hey_alfred.tflite:
-	@echo "No microWakeWord model in $(MWW_MODEL_DIR): train one (trainwakeword/train-microwakeword.py) or set MWW_MODEL_DIR."; exit 1
 
 esphome/secrets.yaml:
 	@echo "Copy esphome/secrets.yaml.example to esphome/secrets.yaml and fill it in."; exit 1
@@ -141,8 +148,9 @@ esphome/secrets.yaml:
 voice-pe-check: voice-pe-model esphome/secrets.yaml
 	@if [ ! -x "$(ESPHOME)" ]; then echo "Run make voice-pe-install first."; exit 1; fi
 
+# Quiet when it's valid; ESPHome's report (secrets masked) when it isn't.
 voice-pe-config: voice-pe-check
-	$(ESPHOME) config $(VOICE_PE) > /dev/null && echo "$(VOICE_PE) is valid"
+	@if $(ESPHOME) config $(VOICE_PE) > /dev/null 2>&1; then echo "$(VOICE_PE) is valid"; else $(ESPHOME) config $(VOICE_PE); fi
 
 voice-pe-compile: voice-pe-check
 	$(ESPHOME) compile $(VOICE_PE)

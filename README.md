@@ -113,6 +113,7 @@ pip install -r requirements-microwakeword.txt
 - **Honest numbers:** clips used in training flatter the model. Train with `--custom-samples` and `--custom-negatives` pointing at part of your clips, and evaluate with `--positives` and `--negatives` on the rest.
 - **The GPU:** TensorFlow trains on it when CUDA and cuDNN are installed on the system in versions it supports (see [TensorFlow's install page](https://www.tensorflow.org/install/pip) for TensorFlow 2.22; on Arch, `pacman -S cuda cudnn`). The script logs the GPUs it found before training and warns when there are none (then it trains on the CPU, much slower).
 - **Licenses:** the augmentation data (AudioSet, FMA, MIT impulse responses) and microWakeWord's negative spectrograms (CC BY-NC 4.0) have mixed licenses, so a model trained with them is for non-commercial personal use.
+- **Flashing it** onto the Voice PE: see [satellite/README.md](satellite/README.md#home-assistant-voice-preview-edition).
 
 ## Natural voice: Piper
 

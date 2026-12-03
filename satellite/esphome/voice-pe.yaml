@@ -6,7 +6,7 @@
 #     hub without Home Assistant;
 #   - Alfred's wake word, "hey alfred" (microWakeWord, from
 #     trainwakeword/train-microwakeword.py; make voice-pe-model copies it
-#     here), next to the stock ones.
+#     here), in place of the stock ones: it's the only wake word.
 #
 #   make voice-pe-config    # validate
 #   make voice-pe-compile   # build the firmware (no device needed)
@@ -24,7 +24,10 @@ packages:
     url: https://github.com/esphome/home-assistant-voice-pe
     ref: c16a4d010f39b06e6b14ef9aea85e2f5f280e20a
     files: [home-assistant-voice.yaml]
-    refresh: 1d
+    # A commit doesn't change: no need to fetch it again. (Not everything is
+    # frozen: the package itself pulls a component and its sounds from the
+    # upstream dev branch.)
+    refresh: never
 
 esphome:
   name: ${name}
@@ -40,5 +43,33 @@ api:
 
 micro_wake_word:
   models:
+    # "hey alfred" is the only wake word: the stock ones go. ESPHome enables
+    # only the first model by default (and remembers each one's state), so
+    # hey_alfred comes first; the internal "stop" word (it stops a ringing
+    # timer or a reply) is put back after it.
+    - id: !remove okay_nabu
+    - id: !remove hey_jarvis
+    - id: !remove hey_mycroft
+    - id: !remove stop
     - model: hey_alfred.json
       id: hey_alfred
+    - model: https://github.com/kahrendt/microWakeWord/releases/download/stop/stop.json
+      id: stop
+      internal: true
+
+script:
+  # The package's version sets the stock models' cutoffs; this one sets
+  # hey_alfred's from the "Wake word sensitivity" setting, relative to the
+  # cutoff in its manifest (tuned with evaluate-microwakeword.py).
+  - id: !remove apply_wake_word_sensitivity
+  - id: apply_wake_word_sensitivity
+    then:
+      - lambda: |-
+          const StringRef sensitivity = id(wake_word_sensitivity).current_option();
+          int cutoff = id(hey_alfred).get_default_probability_cutoff();
+          if (sensitivity == "Moderately sensitive") {
+            cutoff -= 18;  // about 0.07 lower
+          } else if (sensitivity == "Very sensitive") {
+            cutoff -= 38;  // about 0.15 lower
+          }
+          id(hey_alfred).set_probability_cutoff(cutoff < 1 ? 1 : cutoff);

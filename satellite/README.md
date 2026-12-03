@@ -56,27 +56,26 @@ the hub's speech recognition.
 `esphome/voice-pe.yaml` is Alfred's firmware for the Voice PE. It's the official configuration ([esphome/home-assistant-voice-pe](https://github.com/esphome/home-assistant-voice-pe), pinned to a commit) included as a package, with:
 - your Wi-Fi;
 - an API encryption key;
-- the "hey alfred" microWakeWord model next to the stock wake words.
+- "hey alfred" as its only wake word: the stock ones are removed, and the "Wake word sensitivity" setting works relative to the cutoff in the model's manifest.
 
-It works without Home Assistant.
+It works without Home Assistant. It isn't fully frozen: the pinned package still pulls one component and its sounds from the upstream dev branch, so builds need the network.
 
 ```sh
 cd satellite
-make voice-pe-install                          # ESPHome 2026.11.2 in .deps/esphome
-cp esphome/secrets.yaml.example esphome/secrets.yaml   # Wi-Fi, and a key from openssl rand -base64 32
-make voice-pe-config                           # validate (copies the model from trainwakeword/models)
-make voice-pe-compile                          # build; the first build downloads ESP-IDF (~1 GB, a while)
-make voice-pe-flash DEVICE=/dev/ttyACM0        # first time over USB-C; later just make voice-pe-flash (over Wi-Fi)
+make voice-pe-install                                  # ESPHome 2026.11.2 in .deps/esphome
+install -m 600 esphome/secrets.yaml.example esphome/secrets.yaml   # then fill in Wi-Fi and a key (openssl rand -base64 32)
+make voice-pe-config                                   # validate (copies the model from trainwakeword/models)
+make voice-pe-compile                                  # build; the first build downloads ESP-IDF (~1 GB, a while)
+make voice-pe-flash DEVICE=/dev/ttyACM0                # first time over USB-C; later just make voice-pe-flash (over Wi-Fi)
 ```
 
-- **The model:** train it first (`trainwakeword/train-microwakeword.py`, see the main README). `MWW_MODEL_DIR` points elsewhere.
+- **Flashing:** `make voice-pe-flash` keeps showing the device's log afterwards: Ctrl-C to stop.
+- **The model:** train it first (`trainwakeword/train-microwakeword.py`, see the main README). To use a model from elsewhere, set `MWW_MODEL_DIR`, or put `hey_alfred.json` and `hey_alfred.tflite` into `esphome/`.
 - **The hub** finds the device over mDNS as `alfred-voice-<mac>`. Give it the key in `~/.config/alfred/satellites.json` (mode 0600), by that name or the device's MAC address:
 
   ```json
   {"alfred-voice-0a1b2c": "<the api_encryption_key from secrets.yaml>"}
   ```
-
-- **Which wake words are on:** the device keeps the ones last chosen. Home Assistant normally picks them, and Alfred's hub doesn't yet. Check that "hey alfred" is active after flashing (see the arrival checklist in #54).
 
 ## The hub
 

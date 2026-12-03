@@ -4,35 +4,44 @@ Train a "hey alfred" wake word for microWakeWord, the on-device wake word of
 ESP32 satellites (the Home Assistant Voice Preview Edition) running ESPHome.
 
 A scripted version of microWakeWord's training notebook
-(github.com/kahrendt/microWakeWord, Apache-2.0), in stages that each skip
-when their output exists, so a run can be resumed:
+(github.com/kahrendt/microWakeWord, Apache-2.0), in stages. Each stage
+builds into a temporary directory and renames it when complete, so an
+interrupted run resumes where it stopped:
 
   1. samples:   synthetic "hey alfred" clips with piper-sample-generator
                 (run with the openWakeWord training venv's python), plus your
                 reviewed recordings (backend/.recordings/validated)
-  2. augment:   background noise and room impulse responses for augmentation
-                (MIT RIRs, part of AudioSet, FMA; mixed licenses: models
-                trained with them are for non-commercial personal use)
+  2. augment:   room impulse responses (MIT) and background audio (part of
+                AudioSet, FMA) for augmentation
   3. features:  augmented spectrograms of the samples (training, validation,
                 testing), and of your own negatives
                 (backend/.recordings/negative)
   4. negatives: microWakeWord's pre-generated negative spectrograms (speech,
                 dinner party, no speech; several GB from Hugging Face)
   5. train:     trains the model (mixednet, as in the notebook), quantizes it
-                and converts it to a streaming model
+                and converts it to a streaming model; skipped when a trained
+                model exists (--retrain trains again)
   6. export:    hey_alfred.tflite and the hey_alfred.json manifest that
                 ESPHome's micro_wake_word loads
 
-Setup (a venv of its own: TensorFlow, numpy 2 and microWakeWord's pins clash
-with openWakeWord's):
+The augmentation data and microWakeWord's negative sets have mixed licenses
+(some non-commercial), so a model trained with them is for non-commercial
+personal use.
+
+Setup, after the openWakeWord setup in this directory (it provides
+pythonvenv and piper-sample-generator), in a venv of its own (TensorFlow,
+numpy 2 and microWakeWord's pins clash with openWakeWord's):
 
     python3.11 -m venv microvenv && . microvenv/bin/activate
     pip install -r requirements-microwakeword.txt
 
+TensorFlow trains on the GPU when CUDA and cuDNN are installed on the system
+in versions it supports; the script says which GPUs it found.
+
 Usage:
 
-    ./train-microwakeword.py --output ./models            # full run: hours on a GPU
-    ./train-microwakeword.py --output ./models --smoke    # a few minutes: checks the pipeline
+    ./train-microwakeword.py                              # full run: hours on a GPU, into ./models
+    ./train-microwakeword.py --smoke                      # minutes: checks every stage, into ./models-smoke
     ./evaluate-microwakeword.py models/hey_alfred.json    # on your recordings
 
 The smoke run uses tiny sample counts, a few hundred training steps and only
@@ -41,13 +50,12 @@ checking that every stage runs.
 """
 
 import argparse
+import io
 import json
 import logging
-import os
 import shutil
 import subprocess
 import sys
-import urllib.request
 import wave
 import zipfile
 from pathlib import Path
@@ -61,13 +69,17 @@ log = logging.getLogger("train-microwakeword")
 HERE = Path(__file__).resolve().parent
 RECORDINGS = HERE.parent / "backend" / ".recordings"
 
-# Pre-generated negative spectrograms for microWakeWord (Hugging Face).
-NEGATIVES_URL = "https://huggingface.co/datasets/kahrendt/microwakeword/resolve/main/"
+# Hugging Face datasets.
+RIR_REPO = "davidscripka/MIT_environmental_impulse_responses"
+AUDIOSET_REPO = "agkphysics/AudioSet"  # Parquet shards of 500 ten-second clips
+AUDIOSET_SHARDS = 2  # ~1000 clips, ~2.8 hours of background audio
+FMA_REPO, FMA_FILE = "mchl914/fma_xsmall", "fma_xs.zip"
+NEGATIVES_REPO = "kahrendt/microwakeword"  # pre-generated negative spectrograms
 NEGATIVE_SETS = ["speech", "dinner_party", "no_speech", "dinner_party_eval"]
 
-# Augmentation sources (as in the notebook).
-AUDIOSET_URL = "https://huggingface.co/datasets/agkphysics/AudioSet/resolve/main/data/bal_train09.tar"
-FMA_URL = "https://huggingface.co/datasets/mchl914/fma_xsmall/resolve/main/fma_xs.zip"
+# microWakeWord splits clips into training, validation and testing; fewer
+# clips than this can't be split.
+MIN_CLIPS = 6
 
 
 def run(cmd: list, **kw) -> None:
@@ -75,13 +87,25 @@ def run(cmd: list, **kw) -> None:
     subprocess.run([str(c) for c in cmd], check=True, **kw)
 
 
-def download(url: str, dest: Path) -> None:
-    if dest.exists():
-        return
-    log.info("Downloading %s", url)
-    tmp = dest.with_suffix(dest.suffix + ".part")
-    urllib.request.urlretrieve(url, tmp)
-    tmp.rename(dest)
+def build(target: Path, make) -> Path:
+    """Builds target with make(tmp) into a temporary directory, renamed to
+    target when complete; an existing target is kept (resume)."""
+    if target.exists():
+        return target
+    tmp = target.with_name(target.name + ".part")
+    shutil.rmtree(tmp, ignore_errors=True)  # an interrupted earlier attempt
+    tmp.mkdir(parents=True)
+    make(tmp)
+    tmp.rename(target)
+    return target
+
+
+def hf_download(repo: str, filename: str, dest: Path) -> Path:
+    """A file from a Hugging Face dataset (resumable, with progress)."""
+    from huggingface_hub import hf_hub_download
+
+    log.info("Downloading %s from %s", filename, repo)
+    return Path(hf_hub_download(repo_id=repo, filename=filename, repo_type="dataset", local_dir=str(dest)))
 
 
 def write_wav16k(path: Path, audio: np.ndarray) -> None:
@@ -92,18 +116,45 @@ def write_wav16k(path: Path, audio: np.ndarray) -> None:
         w.writeframes(np.clip(audio * 32767, -32768, 32767).astype(np.int16).tobytes())
 
 
-def to_16k_wavs(sources: list, out: Path) -> int:
-    """Copies the WAV clips under sources to out as 16 kHz mono 16-bit."""
+def convert_clip(src, dest: Path) -> bool:
+    """Writes one audio file (a path or file object) as a 16 kHz mono 16-bit
+    WAV; False if it can't be read."""
     import librosa
 
-    out.mkdir(parents=True, exist_ok=True)
-    n = 0
-    for src in sources:
-        for f in sorted(Path(src).glob("**/*.wav")):
-            audio, _ = librosa.load(str(f), sr=16000, mono=True)
-            write_wav16k(out / f"{Path(src).name}_{f.stem}.wav", audio)
-            n += 1
-    return n
+    try:
+        audio, _ = librosa.load(src, sr=16000, mono=True)
+    except Exception as e:  # a broken file
+        log.warning("Skipping %s: %s", getattr(src, "name", src), e)
+        return False
+    write_wav16k(dest, audio)
+    return True
+
+
+def convert_16k(files, out: Path, prefix: str = "") -> int:
+    """Writes the audio files as 16 kHz WAVs into out, skipping files that
+    can't be read."""
+    return sum(convert_clip(str(f), out / f"{prefix}{Path(f).stem}.wav") for f in files)
+
+
+def wavs(directory) -> list:
+    return sorted(Path(directory).glob("**/*.wav")) if directory and Path(directory).exists() else []
+
+
+def check_prerequisites(args) -> None:
+    problems = []
+    if not args.piper_python.exists():
+        problems.append(f"no python for piper-sample-generator at {args.piper_python} "
+                        "(set up the openWakeWord environment first, see the README, or pass --piper-python)")
+    if not (HERE / "piper-sample-generator" / "generate_samples.py").exists():
+        problems.append("no piper-sample-generator/generate_samples.py (the openWakeWord setup clones it)")
+    try:
+        import microwakeword.audio.clips  # noqa: F401
+    except ImportError as e:
+        problems.append(f"microWakeWord isn't installed ({e}): pip install -r requirements-microwakeword.txt")
+    for p in problems:
+        log.error("%s", p)
+    if problems:
+        sys.exit(1)
 
 
 # ---------------------------------------------------------------------------
@@ -111,82 +162,61 @@ def to_16k_wavs(sources: list, out: Path) -> int:
 # ---------------------------------------------------------------------------
 
 def stage_samples(work: Path, args) -> Path:
-    out = work / "samples"
-    done = out / ".done"
-    if done.exists():
-        return out
-    out.mkdir(parents=True, exist_ok=True)
-    run([args.piper_python, HERE / "piper-sample-generator" / "generate_samples.py", args.phrase,
-         "--max-samples", args.samples, "--batch-size", min(args.samples, 100),
-         "--output-dir", out])
-    if args.custom_samples and Path(args.custom_samples).exists():
-        n = to_16k_wavs([args.custom_samples], out)
-        log.info("Added %d of your recordings as positive samples", n)
-    done.touch()
-    return out
+    def make(out: Path) -> None:
+        run([args.piper_python, HERE / "piper-sample-generator" / "generate_samples.py", args.phrase,
+             "--max-samples", args.samples, "--batch-size", min(args.samples, 100), "--output-dir", out])
+        clips = wavs(args.custom_samples)
+        if clips:
+            log.info("Added %d of your recordings as positive samples", convert_16k(clips, out, prefix="custom_"))
+        else:
+            log.warning("No reviewed recordings at %s: training on synthetic samples only", args.custom_samples)
+
+    return build(work / "samples", make)
 
 
 def stage_augment(work: Path, args) -> dict:
-    """Background and impulse response clips for augmentation."""
+    """Room impulse responses and background audio for augmentation."""
     from huggingface_hub import snapshot_download
 
-    rirs = work / "mit_rirs"
-    if not (rirs / ".done").exists():
+    def rirs(out: Path) -> None:
         log.info("Downloading MIT room impulse responses")
         # The WAV files as they are: going through datasets would need
         # torchcodec (and torch) to decode them.
-        snapshot_download(repo_id="davidscripka/MIT_environmental_impulse_responses", repo_type="dataset",
-                          allow_patterns="16khz/*", local_dir=str(work / "mit_rirs_download"))
-        rirs.mkdir(parents=True, exist_ok=True)
-        for f in (work / "mit_rirs_download" / "16khz").glob("*.wav"):
-            shutil.move(str(f), rirs / f.name)
-        shutil.rmtree(work / "mit_rirs_download", ignore_errors=True)
-        (rirs / ".done").touch()
-    backgrounds = []
+        snapshot_download(repo_id=RIR_REPO, repo_type="dataset", allow_patterns="16khz/*", local_dir=str(out / "dl"))
+        for f in (out / "dl" / "16khz").glob("*.wav"):
+            shutil.move(str(f), out / f.name)
+        shutil.rmtree(out / "dl")
+
+    impulses = build(work / "mit_rirs", rirs)
     if args.smoke:
-        # Synthetic noise instead of the large background sets.
-        noise = work / "noise_16k"
-        if not noise.exists():
-            noise.mkdir(parents=True)
+        def noise(out: Path) -> None:  # synthetic noise instead of the large sets
             rng = np.random.default_rng(1)
             for i in range(20):
-                write_wav16k(noise / f"noise_{i}.wav", rng.normal(0, 0.05, 16000 * 5))
-        backgrounds.append(str(noise))
-    else:
-        audioset = work / "audioset_16k"
-        if not audioset.exists():
-            tar = work / "bal_train09.tar"
-            download(AUDIOSET_URL, tar)
-            run(["tar", "-xf", tar, "-C", work])
-            converted = to_flac_16k(work / "audio", audioset)
-            log.info("Converted %d AudioSet clips", converted)
-        fma = work / "fma_16k"
-        if not fma.exists():
-            zf = work / "fma_xs.zip"
-            download(FMA_URL, zf)
-            with zipfile.ZipFile(zf) as z:
-                z.extractall(work / "fma")
-            converted = to_flac_16k(work / "fma", fma, pattern="**/*.mp3")
-            log.info("Converted %d FMA clips", converted)
-        backgrounds += [str(audioset), str(fma)]
-    return {"impulses": [str(rirs)], "backgrounds": backgrounds}
+                write_wav16k(out / f"noise_{i}.wav", rng.normal(0, 0.05, 16000 * 5))
+        return {"impulses": [str(impulses)], "backgrounds": [str(build(work / "noise_16k", noise))]}
 
+    def audioset(out: Path) -> None:
+        import pyarrow.parquet as pq
 
-def to_flac_16k(src: Path, out: Path, pattern: str = "**/*.flac") -> int:
-    """Converts audio files under src to 16 kHz WAVs in out."""
-    import librosa
+        for shard in range(AUDIOSET_SHARDS):
+            path = hf_download(AUDIOSET_REPO, f"data/bal_train/{shard:02d}.parquet", work / "downloads")
+            n = 0
+            for batch in pq.ParquetFile(path).iter_batches(batch_size=50, columns=["video_id", "audio"]):
+                for row in batch.to_pylist():
+                    n += convert_clip(io.BytesIO(row["audio"]["bytes"]), out / f"audioset_{row['video_id']}.wav")
+            log.info("Converted %d AudioSet clips from shard %d", n, shard)
+            path.unlink()
 
-    out.mkdir(parents=True, exist_ok=True)
-    n = 0
-    for f in sorted(src.glob(pattern)):
-        try:
-            audio, _ = librosa.load(str(f), sr=16000, mono=True)
-        except Exception as e:  # a broken file in the archive
-            log.warning("Skipping %s: %s", f, e)
-            continue
-        write_wav16k(out / (f.stem + ".wav"), audio)
-        n += 1
-    return n
+    def fma(out: Path) -> None:
+        zf = hf_download(FMA_REPO, FMA_FILE, work / "downloads")
+        with zipfile.ZipFile(zf) as z:
+            z.extractall(work / "downloads" / "fma")
+        log.info("Converted %d FMA clips", convert_16k(sorted((work / "downloads" / "fma").glob("**/*.mp3")), out))
+        shutil.rmtree(work / "downloads" / "fma")
+        zf.unlink()
+
+    backgrounds = [build(work / "audioset_16k", audioset), build(work / "fma_16k", fma)]
+    return {"impulses": [str(impulses)], "backgrounds": [str(b) for b in backgrounds]}
 
 
 def stage_features(work: Path, samples: Path, aug: dict, args) -> list:
@@ -208,40 +238,39 @@ def stage_features(work: Path, samples: Path, aug: dict, args) -> list:
         min_jitter_s=0.195, max_jitter_s=0.205,
     )
 
-    def spectrograms(clips_dir: Path, out: Path, name: str) -> None:
-        if (out / ".done").exists():
-            return
-        clips = Clips(input_directory=str(clips_dir), file_pattern="*.wav", max_clip_duration_s=None,
-                      remove_silence=False, random_split_seed=10, split_count=0.1)
-        for split, split_name, repeat, slide in [("training", "train", 2, 10), ("validation", "validation", 1, 10),
-                                                 ("testing", "test", 1, 1)]:
-            gen = SpectrogramGeneration(clips=clips, augmenter=augmenter, slide_frames=slide, step_ms=10)
-            (out / split).mkdir(parents=True, exist_ok=True)  # mmap_ninja makes only the last directory
-            RaggedMmap.from_generator(out_dir=str(out / split / f"{name}_mmap"),
-                                      sample_generator=gen.spectrogram_generator(split=split_name, repeat=repeat),
-                                      batch_size=100, verbose=True)
-        (out / ".done").touch()
+    def spectrograms(clips_dir: Path, name: str):
+        def make(out: Path) -> None:
+            clips = Clips(input_directory=str(clips_dir), file_pattern="*.wav", max_clip_duration_s=None,
+                          remove_silence=False, random_split_seed=10, split_count=0.1)
+            for split, split_name, repeat, slide in [("training", "train", 2, 10),
+                                                     ("validation", "validation", 1, 10),
+                                                     ("testing", "test", 1, 1)]:
+                gen = SpectrogramGeneration(clips=clips, augmenter=augmenter, slide_frames=slide, step_ms=10)
+                (out / split).mkdir()  # mmap_ninja makes only the last directory
+                RaggedMmap.from_generator(out_dir=str(out / split / f"{name}_mmap"),
+                                          sample_generator=gen.spectrogram_generator(split=split_name, repeat=repeat),
+                                          batch_size=100, verbose=True)
+        return make
 
-    features = []
-    positives = work / "features_positive"
-    spectrograms(samples, positives, "wakeword")
-    features.append({"features_dir": str(positives), "sampling_weight": 2.0, "penalty_weight": 1.0,
-                     "truth": True, "truncation_strategy": "truncate_start", "type": "mmap"})
+    features = [{"features_dir": str(build(work / "features_positive", spectrograms(samples, "wakeword"))),
+                 "sampling_weight": 2.0, "penalty_weight": 1.0, "truth": True,
+                 "truncation_strategy": "truncate_start", "type": "mmap"}]
 
-    if args.custom_negatives and Path(args.custom_negatives).exists() and any(Path(args.custom_negatives).glob("**/*.wav")):
-        clips16 = work / "custom_negatives_16k"
-        if not clips16.exists():
-            to_16k_wavs([args.custom_negatives], clips16)
-        negatives = work / "features_custom_negative"
-        spectrograms(clips16, negatives, "negative")
-        features.append({"features_dir": str(negatives), "sampling_weight": 5.0, "penalty_weight": 2.0,
-                         "truth": False, "truncation_strategy": "random", "type": "mmap"})
-    elif args.smoke:
+    negatives = wavs(args.custom_negatives)
+    if len(negatives) >= MIN_CLIPS:
+        clips16 = build(work / "custom_negatives_16k", lambda out: convert_16k(negatives, out))
+        features.append({"features_dir": str(build(work / "features_custom_negative", spectrograms(clips16, "negative"))),
+                         "sampling_weight": 5.0, "penalty_weight": 2.0, "truth": False,
+                         "truncation_strategy": "random", "type": "mmap"})
+    elif negatives:
+        log.info("Only %d of your negatives at %s: at least %d are needed to use them", len(negatives),
+                 args.custom_negatives, MIN_CLIPS)
+    if args.smoke and len(features) == 1:
         # Some negative set is needed: the synthetic noise.
-        negatives = work / "features_noise_negative"
-        spectrograms(Path(aug["backgrounds"][0]), negatives, "negative")
-        features.append({"features_dir": str(negatives), "sampling_weight": 5.0, "penalty_weight": 1.0,
-                         "truth": False, "truncation_strategy": "random", "type": "mmap"})
+        noise = Path(aug["backgrounds"][0])
+        features.append({"features_dir": str(build(work / "features_noise_negative", spectrograms(noise, "negative"))),
+                         "sampling_weight": 5.0, "penalty_weight": 1.0, "truth": False,
+                         "truncation_strategy": "random", "type": "mmap"})
     return features
 
 
@@ -250,15 +279,17 @@ def stage_negatives(work: Path, args) -> list:
     if args.smoke:
         return []
     out = work / "negative_datasets"
-    out.mkdir(parents=True, exist_ok=True)
     for name in NEGATIVE_SETS:
-        if (out / name).exists():
-            continue
-        zf = out / f"{name}.zip"
-        download(NEGATIVES_URL + f"{name}.zip", zf)
-        with zipfile.ZipFile(zf) as z:
-            z.extractall(out)
-        zf.unlink()
+        def extract(tmp: Path, name=name) -> None:
+            zf = hf_download(NEGATIVES_REPO, f"{name}.zip", work / "downloads")
+            with zipfile.ZipFile(zf) as z:
+                z.extractall(tmp)  # its top-level folder is the set's name
+            zf.unlink()
+
+        part = build(out.with_name(f"negative_{name}"), extract)
+        out.mkdir(exist_ok=True)
+        if not (out / name).exists():
+            (part / name).rename(out / name)
     weights = {"speech": 10.0, "dinner_party": 10.0, "no_speech": 5.0}
     sets = [{"features_dir": str(out / n), "sampling_weight": w, "penalty_weight": 1.0, "truth": False,
              "truncation_strategy": "random", "type": "mmap"} for n, w in weights.items()]
@@ -267,8 +298,24 @@ def stage_negatives(work: Path, args) -> list:
     return sets
 
 
+def log_gpus() -> None:
+    import tensorflow as tf
+
+    gpus = tf.config.list_physical_devices("GPU")
+    if gpus:
+        log.info("Training on %s", ", ".join(g.name for g in gpus))
+    else:
+        log.warning("TensorFlow found no GPU: training runs on the CPU, much slower. "
+                    "Install CUDA and cuDNN in versions TensorFlow supports (see the README).")
+
+
 def stage_train(work: Path, features: list, args) -> Path:
     train_dir = work / "trained"
+    model = train_dir / "tflite_stream_state_internal_quant" / "stream_state_internal_quant.tflite"
+    if model.exists() and not args.retrain:
+        log.info("Using the trained model in %s (--retrain trains again)", train_dir)
+        return model
+    log_gpus()
     config = {
         "window_step_ms": 10,
         "train_dir": str(train_dir),
@@ -295,15 +342,15 @@ def stage_train(work: Path, features: list, args) -> Path:
          "--use_weights", "best_weights",
          "mixednet", "--pointwise_filters", "64,64,64,64", "--repeat_in_block", "1, 1, 1, 1",
          "--mixconv_kernel_sizes", "[5], [7,11], [9,15], [23]", "--residual_connection", "0,0,0,0",
-         "--first_conv_filters", 32, "--first_conv_kernel_size", 5, "--stride", 3])
-    model = train_dir / "tflite_stream_state_internal_quant" / "stream_state_internal_quant.tflite"
+         "--first_conv_filters", 32, "--first_conv_kernel_size", 5, "--stride", 3],
+        cwd=work)  # microWakeWord writes some files to the current directory
     if not model.exists():
         raise SystemExit(f"training finished without {model}")
     return model
 
 
 def stage_export(model: Path, args) -> Path:
-    out = Path(args.output)
+    out = args.output
     out.mkdir(parents=True, exist_ok=True)
     name = args.phrase.strip().lower().replace(" ", "_")
     shutil.copy(model, out / f"{name}.tflite")
@@ -333,24 +380,32 @@ def stage_export(model: Path, args) -> Path:
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--phrase", default="hey alfred")
-    p.add_argument("--output", default=str(HERE / "models"), help="where hey_alfred.tflite and .json go")
-    p.add_argument("--work", default=str(HERE / "microwakeword-work"), help="working directory (large)")
+    p.add_argument("--output", type=Path, help="where hey_alfred.tflite and .json go (default ./models, "
+                   "./models-smoke with --smoke)")
+    p.add_argument("--work", type=Path, default=HERE / "microwakeword-work", help="working directory (large)")
     p.add_argument("--samples", type=int, default=20000, help="synthetic positive samples")
     p.add_argument("--steps", type=int, default=20000, help="training steps")
     p.add_argument("--cutoff", type=float, default=0.97, help="probability_cutoff written to the manifest")
-    p.add_argument("--custom-samples", default=str(RECORDINGS / "validated"), help="your reviewed wake word clips")
-    p.add_argument("--custom-negatives", default=str(RECORDINGS / "negative"), help="your false triggers")
-    p.add_argument("--piper-python", default=str(HERE / "pythonvenv" / "bin" / "python"),
+    p.add_argument("--custom-samples", type=Path, default=RECORDINGS / "validated", help="your reviewed wake word clips")
+    p.add_argument("--custom-negatives", type=Path, default=RECORDINGS / "negative", help="your false triggers")
+    p.add_argument("--piper-python", type=Path, default=HERE / "pythonvenv" / "bin" / "python",
                    help="python with piper-sample-generator's dependencies (the openWakeWord venv)")
+    p.add_argument("--retrain", action="store_true", help="train again although a trained model exists")
     p.add_argument("--smoke", action="store_true", help="a tiny run that checks the pipeline (minutes)")
     args = p.parse_args()
 
-    work = Path(args.work)
+    if args.output is None:
+        args.output = HERE / ("models-smoke" if args.smoke else "models")
+    # Absolute before anything changes directory.
+    for name in ("output", "work", "custom_samples", "custom_negatives"):
+        setattr(args, name, getattr(args, name).resolve())
+    args.piper_python = args.piper_python.absolute()  # a venv's python is a symlink: don't resolve it
+    work = args.work
     if args.smoke:
         args.samples, args.steps = min(args.samples, 50), min(args.steps, 200)
         work = work.with_name(work.name + "-smoke")
     work.mkdir(parents=True, exist_ok=True)
-    os.chdir(work)  # microWakeWord writes some files to the current directory
+    check_prerequisites(args)
 
     samples = stage_samples(work, args)
     aug = stage_augment(work, args)

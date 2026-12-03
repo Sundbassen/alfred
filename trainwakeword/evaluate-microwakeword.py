@@ -6,8 +6,9 @@ else, at each probability cutoff. The same idea as `make wakestats` in
 backend/ (#3), for the on-device model.
 
 It detects like ESPHome's micro_wake_word: the model's probabilities are
-averaged over the manifest's sliding_window_size, and a detection is an
-average at or above the cutoff (then the window starts over).
+averaged over the manifest's sliding_window_size, a detection is an average
+above the cutoff, and after one the detector needs about a second of
+probabilities below the cutoff before it can detect again.
 
 Run it in the microWakeWord venv (see train-microwakeword.py):
 
@@ -39,16 +40,22 @@ def load(path: Path) -> np.ndarray:
     return np.clip(audio * 32767, -32768, 32767).astype(np.int16)
 
 
-def detections(probabilities, window: int, cutoff: float) -> int:
-    """How many times ESPHome would detect the wake word."""
-    count, recent = 0, []
+def detections(probabilities, window: int, cutoff: float, cooldown: int) -> int:
+    """How many times ESPHome would detect the wake word. After a detection
+    it ignores the model until cooldown probabilities in a row were below
+    the cutoff (ESPHome: about a second)."""
+    count, recent, quiet = 0, [], cooldown
     for p in probabilities:
-        recent.append(float(p))
+        p = float(p)
+        if quiet < cooldown:
+            quiet = quiet + 1 if p < cutoff else 0
+            continue
+        recent.append(p)
         if len(recent) > window:
             recent.pop(0)
-        if len(recent) == window and sum(recent) / window >= cutoff:
+        if len(recent) == window and sum(recent) / window > cutoff:
             count += 1
-            recent = []  # the detector starts over after a detection
+            recent, quiet = [], 0
     return count
 
 
@@ -69,23 +76,30 @@ def main() -> None:
     manifest_path = Path(args.manifest)
     manifest = json.loads(manifest_path.read_text())
     micro = manifest["micro"]
-    model = Model(str(manifest_path.parent / manifest["model"]))
+    tflite = str(manifest_path.parent / manifest["model"])
     window = micro["sliding_window_size"]
+    stride = getattr(Model(tflite), "stride", 3) or 3  # feature slices per probability
+    # ESPHome waits 100 feature slices (of feature_step_size ms) below the cutoff.
+    cooldown = -(-100 // stride)
 
-    def predict(f: Path):
-        return model.predict_clip(load(f), step_ms=micro["feature_step_size"])
+    def predict(audio: np.ndarray):
+        # A fresh model per clip: its streaming state would carry over.
+        return Model(tflite).predict_clip(audio, step_ms=micro["feature_step_size"])
 
-    positives = [predict(f) for f in clips(args.positives)]
-    negative_files = clips(args.negatives)
-    negatives = [predict(f) for f in negative_files]
-    hours = sum(len(load(f)) for f in negative_files) / 16000 / 3600
+    positives = [predict(load(f)) for f in clips(args.positives)]
+    negatives, seconds = [], 0.0
+    for f in clips(args.negatives):
+        audio = load(f)
+        seconds += len(audio) / 16000
+        negatives.append(predict(audio))
+    hours = seconds / 3600
 
     print(f"{manifest['wake_word']}: {len(positives)} wake word clips, "
           f"{len(negatives)} other clips ({hours * 60:.1f} min); manifest cutoff {micro['probability_cutoff']}")
     print(f"{'cutoff':>7}  {'detected':>9}  {'false triggers':>14}  {'per hour':>9}")
     for cutoff in CUTOFFS:
-        detected = sum(detections(pr, window, cutoff) > 0 for pr in positives)
-        false = sum(detections(pr, window, cutoff) for pr in negatives)
+        detected = sum(detections(pr, window, cutoff, cooldown) > 0 for pr in positives)
+        false = sum(detections(pr, window, cutoff, cooldown) for pr in negatives)
         rate = f"{detected / len(positives):.0%}" if positives else "-"
         per_hour = f"{false / hours:.1f}" if hours else "-"
         print(f"{cutoff:>7}  {rate:>9}  {false:>14}  {per_hour:>9}")

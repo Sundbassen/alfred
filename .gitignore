@@ -20,9 +20,11 @@ satellite/.deps/
 
 # --- Python training environments and output (trainwakeword/) ---
 trainwakeword/pythonvenv/
+# No trailing slash: in worktrees it is a symlink to a shared venv
 trainwakeword/microvenv
 trainwakeword/microwakeword-work*/
 trainwakeword/models/
+trainwakeword/models-smoke/
 __pycache__/
 *.pyc
 

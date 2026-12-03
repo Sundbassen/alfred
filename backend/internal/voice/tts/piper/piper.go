@@ -45,6 +45,7 @@ type Server struct {
 	http    *http.Client
 	cmd     *exec.Cmd
 	exited  chan struct{}
+	ready   atomic.Bool // the voice loaded: an exit now silences Alfred
 	closing atomic.Bool // Close was called: an exit is expected
 	logger  *slog.Logger
 }
@@ -73,8 +74,9 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 	}
 	voiceDir := filepath.Dir(cfg.Voice)
 	// -I: isolated from the working directory and PYTHONPATH (the venv's
-	// packages still load). Voices are looked up and downloaded only next
-	// to the voice.
+	// packages still load). Downloads (its /download endpoint) go next to
+	// the voice; the working directory stays among its data dirs (argparse
+	// appends), which doesn't matter since --model is a path.
 	cmd := exec.Command(cfg.Python, "-I", "-m", "piper.http_server",
 		"--host", "127.0.0.1", "--port", strconv.Itoa(port), "--model", cfg.Voice,
 		"--data-dir", voiceDir, "--download-dir", voiceDir)
@@ -93,11 +95,15 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 	go func() {
 		err := cmd.Wait() // waits for the output too
 		close(s.exited)
-		if s.closing.Load() {
+		// Expected: Close, a failed start (Start reports it), or a signal
+		// (Ctrl-C reaches it too: it shares Alfred's process group).
+		var exit *exec.ExitError
+		crashed := errors.As(err, &exit) && exit.ExitCode() > 0
+		if s.closing.Load() || !s.ready.Load() || !crashed {
 			logger.Debug("Piper exited", slog.Any("error", err))
 			return
 		}
-		logger.Warn("Piper exited: Alfred can't speak with it until it restarts",
+		logger.Warn("Piper crashed: Alfred can't speak with it until Alfred restarts",
 			slog.Any("error", err), slog.String("last_line", logs.lastLine()))
 	}()
 	logger.Info("Starting Piper", slog.String("voice", cfg.Voice))
@@ -113,6 +119,7 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 		_ = s.Close()
 		return nil, err
 	}
+	s.ready.Store(true)
 	logger.Info("Piper voice ready", slog.String("voice", cfg.Voice), slog.Duration("load_time", time.Since(start)))
 	return s, nil
 }

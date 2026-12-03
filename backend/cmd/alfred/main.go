@@ -50,12 +50,17 @@ func main() {
 }
 
 func run(o options, logger *slog.Logger) error {
+	// Cancelled on interrupt, also while starting up (Piper's load), so the
+	// deferred cleanups always run.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	cfg := wiring.ConfigFromEnv()
 	player, err := sound.New()
 	if err != nil {
 		logger.Warn("No chime for timers (install paplay)", slog.String("error", err.Error()))
 	}
-	speaker, closeVoice, err := newSpeaker(o.tts, cfg, player, logger)
+	speaker, closeVoice, err := newSpeaker(ctx, o.tts, cfg, player, logger)
 	if err != nil {
 		return errors.WithMessage(err, "create speaker")
 	}
@@ -103,10 +108,6 @@ func run(o options, logger *slog.Logger) error {
 	}
 	defer cleanup()
 	defer sttService.Stop()
-
-	// Cancelled on interrupt.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	if err := micService.Start(ctx); err != nil {
 		return errors.WithMessage(err, "start microphone service")
@@ -177,9 +178,13 @@ func run(o options, logger *slog.Logger) error {
 
 // newSpeaker returns the voice for engine (auto, piper, espeak or none).
 // Piper only synthesizes, so its audio plays through player (paplay).
-func newSpeaker(engine string, cfg wiring.Config, player *sound.Player, logger *slog.Logger) (tts.Speaker, func(), error) {
-	if engine == "none" {
+func newSpeaker(ctx context.Context, engine string, cfg wiring.Config, player *sound.Player, logger *slog.Logger) (tts.Speaker, func(), error) {
+	switch engine {
+	case "none":
 		return tts.NewLogSpeaker(logger), func() {}, nil
+	case "auto", "piper", "espeak":
+	default:
+		return nil, nil, errors.WithMessagef(fault.ErrInvalidValue, "-tts %q: want auto, piper, espeak or none", engine)
 	}
 	if engine == "piper" && player == nil {
 		return nil, nil, errors.WithMessage(fault.ErrNotFound, "-tts piper plays through paplay, which isn't installed")
@@ -188,7 +193,7 @@ func newSpeaker(engine string, cfg wiring.Config, player *sound.Player, logger *
 		logger.Info("Piper plays through paplay, which isn't installed: speaking with espeak-ng")
 		engine = "espeak"
 	}
-	synth, closeVoice, err := wiring.StartVoice(context.Background(), cfg, engine, logger)
+	synth, closeVoice, err := wiring.StartVoice(ctx, cfg, engine, logger)
 	if err != nil {
 		return nil, nil, err
 	}

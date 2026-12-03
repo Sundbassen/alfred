@@ -19,9 +19,9 @@ func StartVoice(ctx context.Context, cfg Config, engine string, logger *slog.Log
 	switch engine {
 	case "espeak":
 		return newEspeak(logger)
-	case "piper", "auto", "":
+	case "piper", "auto":
 	default:
-		return nil, nil, errors.WithMessagef(fault.ErrInvalidValue, "unknown voice %q (want auto, piper or espeak)", engine)
+		return nil, nil, errors.WithMessagef(fault.ErrInvalidValue, "unknown voice %q", engine)
 	}
 	pcfg := cfg.Piper
 	pcfg.Logger = logger
@@ -29,7 +29,7 @@ func StartVoice(ctx context.Context, cfg Config, engine string, logger *slog.Log
 	if err == nil {
 		return p, func() { _ = p.Close() }, nil
 	}
-	if engine == "piper" {
+	if engine == "piper" || ctx.Err() != nil { // asked for Piper, or stopping
 		return nil, nil, err
 	}
 	if errors.Is(err, fault.ErrNotFound) {

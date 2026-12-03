@@ -49,27 +49,33 @@ COOLDOWN_SLICES = 100
 
 
 def detections(probabilities, window: int, cutoff: float, stride: int) -> int:
-    """How many times ESPHome would detect the wake word
-    (streaming_model.cpp). The model gives one probability per stride feature
-    slices. After a detection the window is zeroed and the detector waits
-    COOLDOWN_SLICES slices in which the latest probability (0 right after the
-    detection) was below the cutoff; an above-cutoff one doesn't reset the
-    count, and the window keeps filling meanwhile."""
-    count, ignore = 0, 0  # ignore < 0: slices still to wait
-    recent = deque([0.0] * window, maxlen=window)
+    """How many times ESPHome would detect the wake word (streaming_model.cpp,
+    micro_wake_word.cpp), slice by slice and in its integers: probabilities
+    are the model's raw uint8 outputs, the cutoff is int(cutoff * 255) as
+    ESPHome quantizes it. The model gives one probability per stride feature
+    slices. A new probability is checked (the window's sum against the
+    cutoff) on the first slice the detector isn't cooling down. After a
+    detection the window is zeroed and the detector waits COOLDOWN_SLICES
+    slices in which the latest probability (0 right after the detection) was
+    below the cutoff; an above-cutoff one doesn't reset the count, and the
+    window keeps filling meanwhile."""
+    cut = int(cutoff * 255)
+    count, ignore, pending, latest = 0, 0, False, 0  # ignore < 0: slices still to wait
+    recent = deque([0] * window, maxlen=window)
     for p in probabilities:
-        latest = float(p)
-        recent.append(latest)
-        # The slice that produced p is counted before the detection check.
-        if latest < cutoff:
-            ignore = min(ignore + 1, 0)
-        if ignore >= 0 and sum(recent) > cutoff * window:
-            count += 1
-            recent.extend([0.0] * window)
-            latest, ignore = 0.0, -COOLDOWN_SLICES
-        # The stride - 1 slices until the next probability.
-        if latest < cutoff:
-            ignore = min(ignore + stride - 1, 0)
+        for step in range(stride):
+            if step == stride - 1:  # the slice that runs the model
+                latest = int(p)
+                recent.append(latest)
+                pending = True
+            if latest < cut:
+                ignore = min(ignore + 1, 0)
+            if pending and ignore >= 0:
+                pending = False
+                if sum(recent) > cut * window:
+                    count += 1
+                    recent.extend([0] * window)
+                    latest, ignore = 0, -COOLDOWN_SLICES
     return count
 
 
@@ -92,11 +98,15 @@ def main() -> None:
     micro = manifest["micro"]
     tflite = str(manifest_path.parent / manifest["model"])
     window = micro["sliding_window_size"]
-    stride = Model(tflite).stride  # feature slices per probability
+    model = Model(tflite)
+    stride = model.stride  # feature slices per probability
+    # Back from the dequantized probabilities to the uint8 outputs ESPHome sees.
+    scale, zero_point = model.output_details[0]["quantization"] if model.is_quantized_model else (1 / 255, 0)
 
-    def predict(audio: np.ndarray):
+    def predict(audio: np.ndarray) -> list:
         # A fresh model per clip: its streaming state would carry over.
-        return Model(tflite).predict_clip(audio, step_ms=micro["feature_step_size"])
+        probabilities = Model(tflite).predict_clip(audio, step_ms=micro["feature_step_size"])
+        return [int(round(float(p) / scale)) + zero_point for p in probabilities]
 
     silence = np.zeros(16000, dtype=np.int16)
     positives = [predict(np.concatenate([load(f), silence])) for f in clips(args.positives)]

@@ -78,6 +78,12 @@ FMA_REPO, FMA_FILE = "mchl914/fma_xsmall", "fma_xs.zip"
 NEGATIVES_REPO = "kahrendt/microwakeword"  # pre-generated negative spectrograms
 NEGATIVE_SETS = ["speech", "dinner_party", "no_speech", "dinner_party_eval"]
 
+# The model, as in the notebook (part of the training's stamp).
+MODEL_ARGS = ["--use_weights", "best_weights",
+              "mixednet", "--pointwise_filters", "64,64,64,64", "--repeat_in_block", "1, 1, 1, 1",
+              "--mixconv_kernel_sizes", "[5], [7,11], [9,15], [23]", "--residual_connection", "0,0,0,0",
+              "--first_conv_filters", 32, "--first_conv_kernel_size", 5, "--stride", 3]
+
 # microWakeWord splits clips into training, validation and testing; fewer
 # clips than this can't be split.
 MIN_CLIPS = 6
@@ -114,6 +120,13 @@ def listing(files) -> list:
     """Files as inputs for build: name, size and time, so new or changed
     clips rebuild what's made from them."""
     return [(str(f), f.stat().st_size, int(f.stat().st_mtime)) for f in files]
+
+
+def stamp_of(directory) -> str:
+    """What a directory made by build was built from (its stamp), so what's
+    made from it is built again when that changes; its path if it has none."""
+    stamp = Path(directory) / ".inputs"
+    return stamp.read_text() if stamp.exists() else str(directory)
 
 
 def hf_download(repo: str, filename: str, dest: Path) -> Path:
@@ -285,8 +298,9 @@ def stage_features(work: Path, samples: tuple, aug: dict, args) -> list:
 
     def features_of(clips_dir: Path, target: str, name: str) -> str:
         # Rebuilt when the clips, the augmentation data or the settings changed.
-        inputs = {"clips": (clips_dir / ".inputs").read_text() if (clips_dir / ".inputs").exists() else str(clips_dir),
-                  "augmentation": aug, "settings": settings}
+        inputs = {"clips": stamp_of(clips_dir),
+                  "augmentation": [stamp_of(d) for d in aug["impulses"] + aug["backgrounds"]],
+                  "settings": settings}
         return str(build(work / target, spectrograms(clips_dir, name), inputs))
 
     features = [{"features_dir": features_of(synthetic, "features_positive", "wakeword"),
@@ -371,9 +385,8 @@ def stage_train(work: Path, features: list, args) -> Path:
         "maximization_metric": "average_viable_recall",
     }
     # The features' stamps say what they were made from.
-    stamp = json.dumps({"config": config, "features": [
-        (Path(f["features_dir"]) / ".inputs").read_text() if (Path(f["features_dir"]) / ".inputs").exists() else ""
-        for f in features]}, sort_keys=True)
+    stamp = json.dumps({"config": config, "model": MODEL_ARGS,
+                        "features": [stamp_of(f["features_dir"]) for f in features]}, sort_keys=True)
     trained = (train_dir / ".inputs").read_text() if (train_dir / ".inputs").exists() else None
     if model.exists() and not args.retrain and trained == stamp:
         log.info("Using the trained model in %s (--retrain trains again)", train_dir)
@@ -396,10 +409,7 @@ def stage_train(work: Path, features: list, args) -> Path:
          "--training_config", cfg, "--train", 1, "--restore_checkpoint", 0,
          "--test_tf_nonstreaming", 0, "--test_tflite_nonstreaming", 0, "--test_tflite_nonstreaming_quantized", 0,
          "--test_tflite_streaming", 0, "--test_tflite_streaming_quantized", 1,
-         "--use_weights", "best_weights",
-         "mixednet", "--pointwise_filters", "64,64,64,64", "--repeat_in_block", "1, 1, 1, 1",
-         "--mixconv_kernel_sizes", "[5], [7,11], [9,15], [23]", "--residual_connection", "0,0,0,0",
-         "--first_conv_filters", 32, "--first_conv_kernel_size", 5, "--stride", 3],
+         *MODEL_ARGS],
         cwd=work)  # microWakeWord writes some files to the current directory
     if not model.exists():
         raise SystemExit(f"training finished without {model}")

@@ -45,7 +45,7 @@ api:
 
 # Over-the-air updates encrypted with the API key, and required to be:
 # otherwise anyone on the network could flash it. (The package's entry is
-# replaced: list entries in packages are added, not merged.)
+# replaced, so the result doesn't depend on how ESPHome merges OTA entries.)
 ota:
   - id: !remove ota_esphome
   - platform: esphome

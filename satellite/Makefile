@@ -153,6 +153,9 @@ esphome/secrets.yaml:
 # What every ESPHome target needs.
 voice-pe-check: voice-pe-model esphome/secrets.yaml
 	@if [ ! -x "$(ESPHOME)" ]; then echo "Run make voice-pe-install first."; exit 1; fi
+	@v=$$($(ESPHOME) version | sed 's/^Version: //'); if [ "$$v" != "$(ESPHOME_VERSION)" ]; then \
+		echo "ESPHome $$v is installed, this needs $(ESPHOME_VERSION): run make voice-pe-install."; exit 1; \
+	fi
 
 # Quiet when it's valid; ESPHome's report when it isn't (its secrets are
 # hidden only by terminal escape codes: don't paste it anywhere).

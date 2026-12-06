@@ -154,7 +154,8 @@ esphome/secrets.yaml:
 voice-pe-check: voice-pe-model esphome/secrets.yaml
 	@if [ ! -x "$(ESPHOME)" ]; then echo "Run make voice-pe-install first."; exit 1; fi
 
-# Quiet when it's valid; ESPHome's report (secrets masked) when it isn't.
+# Quiet when it's valid; ESPHome's report when it isn't (its secrets are
+# hidden only by terminal escape codes: don't paste it anywhere).
 voice-pe-config: voice-pe-check
 	@if $(ESPHOME) config $(VOICE_PE) > /dev/null 2>&1; then echo "$(VOICE_PE) is valid"; else $(ESPHOME) config $(VOICE_PE); fi
 

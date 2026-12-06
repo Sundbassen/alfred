@@ -1,9 +1,9 @@
 # Alfred's firmware for the Home Assistant Voice Preview Edition: the
 # official Voice PE configuration (esphome/home-assistant-voice-pe, ESPHome
 # License), pinned to a commit and included as a package, with
-#   - Wi-Fi, an API encryption key and an over-the-air update password from
-#     secrets.yaml (copy secrets.yaml.example), so it joins the network and
-#     talks to Alfred's hub without Home Assistant;
+#   - Wi-Fi and an API encryption key from secrets.yaml (copy
+#     secrets.yaml.example), so it joins the network and talks to Alfred's
+#     hub without Home Assistant; over-the-air updates need the same key;
 #   - Alfred's wake word, "hey alfred" (microWakeWord, from
 #     trainwakeword/train-microwakeword.py; make voice-pe-model copies it
 #     here), in place of the stock ones: it's the only wake word.
@@ -43,13 +43,14 @@ api:
   encryption:
     key: !secret api_encryption_key
 
-# Without a password, anyone on the network could flash it. (The package's
-# entry is replaced: list entries in packages are added, not merged.)
+# Over-the-air updates encrypted with the API key, and required to be:
+# otherwise anyone on the network could flash it. (The package's entry is
+# replaced: list entries in packages are added, not merged.)
 ota:
   - id: !remove ota_esphome
   - platform: esphome
     id: ota_esphome
-    password: !secret ota_password
+    encryption:
 
 micro_wake_word:
   models:

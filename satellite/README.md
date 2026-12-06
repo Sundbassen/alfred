@@ -55,15 +55,15 @@ the hub's speech recognition.
 
 `esphome/voice-pe.yaml` is Alfred's firmware for the Voice PE. It's the official configuration ([esphome/home-assistant-voice-pe](https://github.com/esphome/home-assistant-voice-pe), pinned to a commit) included as a package, with:
 - your Wi-Fi;
-- an API encryption key, and a password for over-the-air updates;
+- an API encryption key, which over-the-air updates need too;
 - "hey alfred" as its only wake word: the stock ones are removed.
 
-It works without Home Assistant, but expects the hub: with no API client for 15 minutes it reboots. It isn't fully frozen: the pinned package still pulls one component and its sounds from the upstream dev branch, so builds need the network.
+It works without Home Assistant, but expects the hub: with no API client for 15 minutes it reboots. It isn't fully frozen: the pinned package still pulls one component and its sounds from the upstream dev branch, and models from upstream URLs, so builds need the network.
 
 ```sh
 cd satellite
 make voice-pe-install                                  # ESPHome 2026.11.2 in .deps/esphome
-install -m 600 esphome/secrets.yaml.example esphome/secrets.yaml   # then fill in Wi-Fi, the key and the update password
+install -m 600 esphome/secrets.yaml.example esphome/secrets.yaml   # then fill in Wi-Fi and a key (openssl rand -base64 32)
 make voice-pe-config                                   # validate (copies the model from trainwakeword/models)
 make voice-pe-compile                                  # build; the first build downloads ESP-IDF (~1 GB, a while)
 make voice-pe-flash DEVICE=/dev/ttyACM0                # first time over USB-C; later just make voice-pe-flash (over Wi-Fi)

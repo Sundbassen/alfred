@@ -209,7 +209,7 @@ Without `ALFRED_SPOTIFY_CLIENT_ID`, or without a login, Alfred runs without the 
 
 ## Satellites
 
-Alfred is splitting into satellites in each room and a hub ([#54](https://github.com/Sundbassen/alfred/issues/54)). A laptop can already act as a satellite: see [satellite/README.md](satellite/README.md).
+Alfred is splitting into satellites in each room and a hub ([#54](https://github.com/Sundbassen/alfred/issues/54)). A laptop can already act as a satellite, and there's firmware for the Home Assistant Voice Preview Edition: see [satellite/README.md](satellite/README.md).
 
 ## Project layout
 
@@ -253,6 +253,7 @@ Alfred downloads or builds these; none are included in the repository.
 | [Open-Meteo](https://open-meteo.com) | weather forecasts (API, nothing downloaded) | data: CC BY 4.0 ("Weather data by Open-Meteo.com") |
 | [Silero VAD](https://github.com/snakers4/silero-vad) | optional silence detector | MIT |
 | [miniaudio](https://miniaud.io/) via [malgo](https://github.com/gen2brain/malgo) | microphone | miniaudio: public domain / MIT-0; malgo: Unlicense |
+| [ESPHome](https://github.com/esphome/esphome) and the Voice PE configuration ([esphome/home-assistant-voice-pe](https://github.com/esphome/home-assistant-voice-pe)) | the Voice PE satellite firmware (built from `satellite/esphome/voice-pe.yaml`, not included) | ESPHome License: MIT (Python, YAML), GPL-3.0 (the C++ runtime, so the built firmware) |
 | [librespot](https://github.com/librespot-org/librespot) | the hub's Spotify Connect receivers for satellites (optional, installed separately, unofficial, needs Premium) | MIT |
 | [Piper](https://github.com/OHF-Voice/piper1-gpl) | the natural voice (optional), and synthetic samples for wake word training | GPL-3.0 (piper-tts): installed separately and run as its own program, not part of Alfred |
 | Piper voice "joe" ([rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices)) | the natural voice's default voice | trained on a CC0 dataset ([OHF-Voice/voice-datasets](https://github.com/OHF-Voice/voice-datasets)) |

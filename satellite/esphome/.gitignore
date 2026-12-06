@@ -1,0 +1,7 @@
+# Your Wi-Fi and API key
+secrets.yaml
+# ESPHome's build directory
+.esphome/
+# Copied from trainwakeword/models by make voice-pe-model
+hey_alfred.json
+hey_alfred.tflite

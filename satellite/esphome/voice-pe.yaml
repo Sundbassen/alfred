@@ -1,0 +1,90 @@
+# Alfred's firmware for the Home Assistant Voice Preview Edition: the
+# official Voice PE configuration (esphome/home-assistant-voice-pe, ESPHome
+# License), pinned to a commit and included as a package, with
+#   - Wi-Fi and an API encryption key from secrets.yaml (copy
+#     secrets.yaml.example), so it joins the network and talks to Alfred's
+#     hub without Home Assistant; over-the-air updates need the same key;
+#   - Alfred's wake word, "hey alfred" (microWakeWord, from
+#     trainwakeword/train-microwakeword.py; make voice-pe-model copies it
+#     here), in place of the stock ones: it's the only wake word.
+#
+#   make voice-pe-config    # validate
+#   make voice-pe-compile   # build the firmware (no device needed)
+#   make voice-pe-flash     # flash it: over USB-C the first time, then over Wi-Fi
+#
+# The hub then finds it over mDNS (as alfred-voice-<mac>) and connects with
+# the key: put it in ~/.config/alfred/satellites.json (see satellite/README.md).
+
+substitutions:
+  name: alfred-voice
+  friendly_name: Alfred Voice
+
+packages:
+  voice_pe:
+    url: https://github.com/esphome/home-assistant-voice-pe
+    ref: c16a4d010f39b06e6b14ef9aea85e2f5f280e20a
+    files: [home-assistant-voice.yaml]
+    # A commit doesn't change: no need to fetch it again. (Not everything is
+    # frozen: the package itself pulls a component and its sounds from the
+    # upstream dev branch.)
+    refresh: never
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+# The package keeps ESPHome's reboot_timeout: with no API client (the hub)
+# for 15 minutes, the device reboots.
+api:
+  encryption:
+    key: !secret api_encryption_key
+
+# Over-the-air updates encrypted with the API key, and required to be:
+# otherwise anyone on the network could flash it. (The package's entry is
+# replaced, so the result doesn't depend on how ESPHome merges OTA entries.)
+ota:
+  - id: !remove ota_esphome
+  - platform: esphome
+    id: ota_esphome
+    encryption:
+
+micro_wake_word:
+  models:
+    # "hey alfred" is the only wake word: the stock ones go. ESPHome enables
+    # only the first model by default (and remembers each one's state), so
+    # hey_alfred comes first; the internal "stop" word (it stops a ringing
+    # timer or a reply) is put back after it.
+    - id: !remove okay_nabu
+    - id: !remove hey_jarvis
+    - id: !remove hey_mycroft
+    - id: !remove stop
+    - model: hey_alfred.json
+      id: hey_alfred
+    - model: https://github.com/kahrendt/microWakeWord/releases/download/stop/stop.json
+      id: stop
+      internal: true
+
+script:
+  # The package's version sets the stock models' cutoffs, and lowers them
+  # while Home Assistant verifies the wake word on its side (wake word audio),
+  # which Alfred's hub doesn't do. This one sets hey_alfred's from the "Wake
+  # word sensitivity" setting, relative to the cutoff in its manifest (tune
+  # that with evaluate-microwakeword.py). The offsets are untuned starting
+  # points. Nothing changes the setting without Home Assistant yet, so it
+  # stays at "Slightly sensitive": the manifest's cutoff.
+  - id: !remove apply_wake_word_sensitivity
+  - id: apply_wake_word_sensitivity
+    then:
+      - lambda: |-
+          const StringRef sensitivity = id(wake_word_sensitivity).current_option();
+          int cutoff = id(hey_alfred).get_default_probability_cutoff();
+          if (sensitivity == "Moderately sensitive") {
+            cutoff -= 18;  // about 0.07 lower
+          } else if (sensitivity == "Very sensitive") {
+            cutoff -= 38;  // about 0.15 lower
+          }
+          id(hey_alfred).set_probability_cutoff(cutoff < 1 ? 1 : cutoff);
